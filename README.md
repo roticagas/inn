@@ -16,7 +16,7 @@ Built for keeping track of *ongoing discussions, ideas, designs, investigations,
 
 | Command | Role | Behavior |
 | :--- | :--- | :--- |
-| **`/inn-checkin`** | Check in current room | Runs `scripts/checkin.py` in one pass to assign the next `R###` ID, write `~/.inn/rooms/R###.md`, link session artifacts, and append a row to `~/.inn/LOBBY.md`. Refuses to duplicate if this conversation is already checked in. |
+| **`/inn-checkin`** | Check in current room | Runs `scripts/checkin.py` in one pass to assign the next `R###` ID, write `~/.inn/rooms/R###.md`, link session artifacts, and append a row to `~/.inn/LOBBY.md`. Refuses to duplicate active rooms; if the conversation was previously checked out, mints a new ID and notes the prior archived room(s) without reopening them. |
 | **`/inn-lobby`** | View active rooms | Fast, read-only lookup of `~/.inn/LOBBY.md` with optional filtering (e.g. `/inn-lobby etax2`) and clickable `conversation://` links. |
 | **`/inn-maid`** | Housekeeping audit | Runs `scripts/maid.py` in one pass to inspect **checked-in rooms only** (artifact changes, remaining `- [ ]` tasks, staleness, and recent chat context). Reports findings and **asks before** updating any notes or checking out rooms that look finished. |
 | **`/inn-checkout`** | Close & archive room | Records the final outcome in `~/.inn/rooms/R###.md`, removes the row from `~/.inn/LOBBY.md`, and appends it to `~/.inn/ARCHIVE.md`. |

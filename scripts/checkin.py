@@ -104,18 +104,50 @@ def row_id_candidate(row: dict[str, str]) -> str:
     return link_match.group(1).strip() if link_match else raw_id
 
 
+def _row_matches_conv(row: dict[str, str], target_lower: str) -> bool:
+    room_cell = row.get("room", "").strip()
+    match = CONV_LINK_RE.search(room_cell)
+    if match:
+        return match.group(1).lower() == target_lower
+    return room_cell.lower() == target_lower
+
+
 def find_existing_lobby_row(rows: list[dict[str, str]], conv_id: str) -> dict[str, str] | None:
     target = conv_id.lower()
     for row in rows:
-        room_cell = row.get("room", "").strip()
-        match = CONV_LINK_RE.search(room_cell)
-        if match:
-            if match.group(1).lower() == target:
-                return row
-            continue
-        if room_cell.lower() == target:
+        if _row_matches_conv(row, target):
             return row
     return None
+
+
+def find_previous_archive_rows(
+    rows: list[dict[str, str]],
+    conv_id: str,
+    rooms_dir: Path,
+) -> list[dict[str, str]]:
+    target = conv_id.lower()
+    seen_ids: set[str] = set()
+    previous: list[dict[str, str]] = []
+    for row in rows:
+        if not _row_matches_conv(row, target):
+            continue
+        raw_id = row_id_candidate(row)
+        prev_id = normalize_room_id(raw_id) or raw_id
+        if not prev_id or prev_id in seen_ids:
+            continue
+        seen_ids.add(prev_id)
+        previous.append(
+            {
+                "id": prev_id,
+                "title": row.get("title", ""),
+                "project": row.get("project", ""),
+                "kind": row.get("kind", ""),
+                "outcome": row.get("outcome", ""),
+                "checked_out": row.get("checked out", ""),
+                "room_file": str((rooms_dir / f"{prev_id}.md").resolve()),
+            }
+        )
+    return previous
 
 
 def max_room_number(
@@ -254,6 +286,7 @@ def build_room_markdown(
     rejected: list[str],
     open_questions: list[str],
     artifacts: list[dict[str, str]],
+    previous_rooms: list[dict[str, str]],
 ) -> str:
     if artifacts:
         art_lines = []
@@ -268,6 +301,13 @@ def build_room_markdown(
     decided_block = format_bullets(decided, "None recorded yet.")
     rejected_block = format_bullets(rejected, "None recorded yet.")
     open_block = format_bullets(open_questions, "None recorded yet.")
+    prev_ids = ", ".join(r["id"] for r in previous_rooms)
+    prev_fm_line = f"previous_rooms: {prev_ids}\n" if prev_ids else ""
+    checkin_log_line = (
+        f"- {today}: Checked in (previously opened in {prev_ids}).\n"
+        if prev_ids
+        else f"- {today}: Checked in.\n"
+    )
 
     return (
         "---\n"
@@ -279,6 +319,7 @@ def build_room_markdown(
         "harness: antigravity\n"
         f"conversation_id: {conv_id}\n"
         f"conversation_link: conversation://{conv_id}\n"
+        f"{prev_fm_line}"
         f"created: {today}\n"
         f"updated: {today}\n"
         f"last_synced: {last_synced}\n"
@@ -302,7 +343,7 @@ def build_room_markdown(
         f"{artifacts_block}\n"
         "\n"
         "## Log\n"
-        f"- {today}: Checked in.\n"
+        f"{checkin_log_line}"
     )
 
 
@@ -385,6 +426,7 @@ def build_result(
     conv_id: str,
     artifacts: list[dict[str, str]],
     artifacts_cell: str,
+    previous_rooms: list[dict[str, str]],
     warnings: list[str],
 ) -> dict[str, Any]:
     return {
@@ -404,6 +446,7 @@ def build_result(
         "artifact_count": len(artifacts),
         "artifacts": [a["name"] for a in artifacts],
         "artifacts_cell": artifacts_cell,
+        "previous_rooms": previous_rooms,
         "warnings": warnings,
     }
 
@@ -544,6 +587,7 @@ def main() -> int:
     archive_rows, archive_warnings = parse_md_table(archive_path)
     if archive_warnings:
         return emit_error("; ".join(archive_warnings), code=1)
+    previous_rooms = find_previous_archive_rows(archive_rows, conv_id, rooms_dir)
     max_num, dir_warnings = max_room_number(lobby_rows, archive_rows, rooms_dir)
     if dir_warnings:
         return emit_error("; ".join(dir_warnings), code=1)
@@ -577,6 +621,7 @@ def main() -> int:
             conv_id=conv_id,
             artifacts=artifacts,
             artifacts_cell=artifacts_cell,
+            previous_rooms=previous_rooms,
             warnings=warnings,
         )
         print(json.dumps(result, ensure_ascii=False, indent=2 if args.pretty else None))
@@ -608,6 +653,7 @@ def main() -> int:
             rejected=args.rejected,
             open_questions=open_questions,
             artifacts=artifacts,
+            previous_rooms=previous_rooms,
         )
         try:
             with candidate_path.open("x", encoding="utf-8") as fh:
@@ -658,6 +704,7 @@ def main() -> int:
         conv_id=conv_id,
         artifacts=artifacts,
         artifacts_cell=artifacts_cell,
+        previous_rooms=previous_rooms,
         warnings=warnings,
     )
     print(json.dumps(result, ensure_ascii=False, indent=2 if args.pretty else None))

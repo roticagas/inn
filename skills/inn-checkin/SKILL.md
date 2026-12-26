@@ -15,6 +15,7 @@ Register the current conversation as a numbered room in the global `inn` registr
 
 - **Explicit only:** Run only when invoked by the user. Never check in conversations automatically.
 - **No duplicates:** If the current `conversation_id` is already active in `LOBBY.md`, report its existing `R###` ID and stop. Do not create a duplicate room and do not silently overwrite it (point the user to `/inn-maid` to inspect changes or `/inn-checkout` to close it).
+- **Never reopen checked-out rooms:** If the current `conversation_id` was previously checked out (present in `ARCHIVE.md`), do not reopen or modify the archived room. Still allocate a new `R###` ID and note the previous room(s) in the new room's frontmatter (`previous_rooms`) and `## Log`.
 - **Never reuse IDs:** Always allocate the next sequential ID greater than the maximum `R###` found across `LOBBY.md`, `ARCHIVE.md`, and filenames in `rooms/`.
 - **Discussion-first:** Rooms track ongoing discussions, ideas, designs, investigations, and runbooks — whether code has been touched or not. Do not require git branches or code handoff fields.
 - **Security:** Never write secrets, API keys, tokens, or passwords into `$INN_DIR`.
@@ -53,5 +54,5 @@ Run [checkin.py](../../scripts/checkin.py) **once on your first turn**. Do **not
 
 3. Handle the JSON response and reply immediately:
    - `status: "already_checked_in"`: report the existing `id`, `title`, and clickable `[<id>.md](file://<room_file>)` link, point to `/inn-maid` or `/inn-checkout`, and stop.
-   - `status: "checked_in"`: confirm the assigned `id`, clickable `[<id>.md](file://<room_file>)` link, `project`, `kind`, and `artifact_count` (mentioning any `warnings`).
+   - `status: "checked_in"`: confirm the assigned `id`, clickable `[<id>.md](file://<room_file>)` link, `project`, `kind`, and `artifact_count` (mentioning any `warnings`). If `previous_rooms` is non-empty, also mention that this conversation was previously opened/closed in those room(s) with clickable `[<prev_id>.md](file://<prev_room_file>)` links and their `checked_out` date / `outcome`.
    - `status: "error"`: report the error clearly.
