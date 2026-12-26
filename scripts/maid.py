@@ -24,6 +24,7 @@ ROOM_ID_RE = re.compile(r"^(?:R|r|ห้อง\s*)?(\d+)$")
 MD_LINK_LABEL_RE = re.compile(r"^\[([^\]]+)\]\([^)]+\)$")
 CONV_ID_SAFE_RE = re.compile(r"^[0-9a-fA-F-]+$")
 CONV_LINK_RE = re.compile(r"conversation://([0-9a-fA-F-]+)")
+MD_FILE_LINK_RE = re.compile(r"\[([^\]]+\.md)\]\([^)]+\)", re.IGNORECASE)
 MD_FILE_REF_RE = re.compile(r"([^/\s\]\[()]+\.md)\b", re.IGNORECASE)
 FENCED_BLOCK_RE = re.compile(r"^([`~]{3,})[^\n]*\n.*?^\1[ \t]*$", re.MULTILINE | re.DOTALL)
 UNCHECKED_RE = re.compile(r"^\s*[-*]\s+\[\s\]\s+", re.MULTILINE)
@@ -111,10 +112,10 @@ def parse_frontmatter(text: str) -> tuple[dict[str, str], str]:
             continue
         key, val = stripped.split(":", 1)
         val = val.strip()
-        if (val.startswith('"') and val.endswith('"') and len(val) >= 2) or (
-            val.startswith("'") and val.endswith("'") and len(val) >= 2
-        ):
-            val = val[1:-1]
+        if val.startswith('"') and val.endswith('"') and len(val) >= 2:
+            val = re.sub(r'\\(["\\])', r"\1", val[1:-1])
+        elif val.startswith("'") and val.endswith("'") and len(val) >= 2:
+            val = val[1:-1].replace("''", "'")
         else:
             # Strip YAML-style inline comments (" # ...") while keeping issue refs like "#195".
             val = re.sub(r"\s+#\s+.*$", "", val).strip()
@@ -131,8 +132,12 @@ def extract_linked_artifact_names(body: str) -> set[str]:
             in_artifacts = heading.group(1).strip().lower().startswith("artifact")
             continue
         if in_artifacts:
-            for match in MD_FILE_REF_RE.findall(line):
-                names.add(match)
+            linked_labels = [m.strip() for m in MD_FILE_LINK_RE.findall(line)]
+            if linked_labels:
+                names.update(linked_labels)
+            else:
+                for match in MD_FILE_REF_RE.findall(line):
+                    names.add(match)
     return names
 
 

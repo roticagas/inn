@@ -19,91 +19,39 @@ Register the current conversation as a numbered room in the global `inn` registr
 - **Discussion-first:** Rooms track ongoing discussions, ideas, designs, investigations, and runbooks — whether code has been touched or not. Do not require git branches or code handoff fields.
 - **Security:** Never write secrets, API keys, tokens, or passwords into `$INN_DIR`.
 
-## Steps
+## Fast Path (One Tool Call)
 
-1. Resolve `INN_DIR` (use `$INN_DIR` if set and non-empty, otherwise `~/.inn`).
-   Ensure `rooms/` exists and initialize `LOBBY.md` and `ARCHIVE.md` if missing:
+Run [checkin.py](../../scripts/checkin.py) **once on your first turn**. Do **not** run `env`, `ls`, or read `LOBBY.md`, `ARCHIVE.md`, or `rooms/` beforehand — the script handles directory initialization, duplicate detection, ID allocation, artifact discovery, timestamps, Markdown table escaping, and file writes in one shot.
 
-   `LOBBY.md`:
-   ```markdown
-   # inn Lobby
+1. Pull these values directly from the session metadata already in context (plus any note the user passed with `/inn-checkin`):
+   - `--conversation-id`: `Conversation ID` from session metadata (or omit to let the script read `$ANTIGRAVITY_CONVERSATION_ID`).
+   - `--project`: basename of the active workspace directory (or `global` if outside a project).
+   - `--artifact-dir`: `Artifact Directory Path` from session metadata (optional; defaults to `<INN_BRAIN_DIR>/<conversation_id>`).
+   - `--kind`: one of `idea`, `design`, `investigate`, `runbook`, `doing`.
+   - `--title`: short, clear topic title.
+   - `--status`: `open` (default) or `waiting` if clearly blocked/waiting.
+   - `--open-point`: 1 short phrase capturing what is still open or pending.
+   - Keep notes lean for speed (you can always enrich later with `/inn-maid`): pass `--summary` (1–2 lines) and optional repeatable `--decided`, `--rejected`, `--open-question` bullets only if worth capturing immediately.
 
-   | ID | Project | Kind | Title | Status / Open Point | Artifacts | Updated | Room |
-   | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
+2. Invoke the script in a single command (use single quotes so shell metacharacters like `$`, backticks, or spaces are not expanded; escape any literal `'` as `'\''`):
+
+   ```bash
+   python3 '<path-to-checkin.py>' \
+     --conversation-id '<conversation_id>' \
+     --project '<project>' \
+     --artifact-dir '<artifact_dir>' \
+     --kind '<kind>' \
+     --title '<title>' \
+     --status '<open|waiting>' \
+     --open-point '<open_point>' \
+     --summary '<1-2 line summary>'
    ```
 
-   `ARCHIVE.md`:
-   ```markdown
-   # inn Archive
+   Optional flags: `--decided '...'`, `--rejected '...'`, `--open-question '...'` (repeatable), `--inn-dir '<path>'`, `--dry-run`, `--pretty`.
 
-   | ID | Project | Kind | Title | Outcome | Checked Out | Room |
-   | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
-   ```
+   If the sandbox blocks writing to `~/.inn/`, retry that single command outside the sandbox.
 
-2. Identify the current conversation:
-   - `conversation_id`: from the current environment (`ANTIGRAVITY_CONVERSATION_ID` or session metadata).
-   - `conversation_link`: `conversation://<conversation_id>`.
-   - `project`: basename of the active workspace directory (or `global` if outside a project).
-   - Check the current conversation's artifact directory for user-facing `.md` files (ignore dotfiles, `*.metadata.json`, `*.resolved*`, and `scratch/`).
-
-3. Check `LOBBY.md` for an existing active row matching `conversation://<conversation_id>` (or the same `conversation_id`).
-   - If found, report the existing `R###` ID, title, and `[R###.md](file:///...)` link, then stop.
-
-4. Compute the next room ID:
-   - Scan all `R<digits>` IDs in `LOBBY.md`, `ARCHIVE.md`, and `rooms/R*.md`.
-   - Pick `max + 1`, formatted as `R001`, `R002`, ... (at least 3 digits).
-
-5. Draft concise room metadata and notes from the current conversation (plus any note the user passed alongside `/inn-checkin`):
-   - `title`: short, clear topic title
-   - `kind`: one of `idea`, `design`, `investigate`, `runbook`, `doing`
-   - `status`: `open` (or `waiting` if clearly blocked/waiting)
-   - `today`: current local date `YYYY-MM-DD`
-   - `open_point`: 1 short phrase capturing what is still open or pending
-
-6. Write `<INN_DIR>/rooms/<ID>.md`:
-
-   ```markdown
-   ---
-   id: <ID>
-   title: <title>
-   project: <project>
-   kind: <kind>
-   status: <status>
-   harness: antigravity
-   conversation_id: <conversation_id>
-   conversation_link: conversation://<conversation_id>
-   created: <YYYY-MM-DD>
-   updated: <YYYY-MM-DD>
-   last_synced: <YYYY-MM-DDTHH:MM:SSZ>
-   ---
-
-   # <ID>: <title>
-
-   ## Summary
-   2-3 lines on what this conversation is about.
-
-   ## Key Points & Decided
-   - Key conclusions or decisions with 1-line rationale.
-
-   ## Rejected Paths / Dead Ends
-   - Approaches ruled out and why (or `- None recorded yet.`).
-
-   ## Open Questions / Waiting On
-   - Unresolved decisions or pending items.
-
-   ## Artifacts
-   - [filename.md](file:///abs/path/to/filename.md) — short note (or `- None.`).
-
-   ## Log
-   - <YYYY-MM-DD>: Checked in.
-   ```
-
-7. Append one row to `<INN_DIR>/LOBBY.md` (replace any `|` in cell text with `/` and collapse newlines to single spaces so the Markdown table stays valid):
-
-   ```markdown
-   | <ID> | <project> | <kind> | <title> | <status>: <open_point> | <artifact_count_or_names> | <YYYY-MM-DD> | [open](conversation://<conversation_id>) |
-   ```
-
-   For the `Artifacts` column, show `-` if none, or the count/short filenames (e.g. `1 (design.md)` or `2 files`).
-
-8. Confirm to the user with the assigned `<ID>`, clickable link to `rooms/<ID>.md`, project, kind, and how many artifacts were linked.
+3. Handle the JSON response and reply immediately:
+   - `status: "already_checked_in"`: report the existing `id`, `title`, and clickable `[<id>.md](file://<room_file>)` link, point to `/inn-maid` or `/inn-checkout`, and stop.
+   - `status: "checked_in"`: confirm the assigned `id`, clickable `[<id>.md](file://<room_file>)` link, `project`, `kind`, and `artifact_count` (mentioning any `warnings`).
+   - `status: "error"`: report the error clearly.
