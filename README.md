@@ -19,7 +19,7 @@ Built for keeping track of *ongoing discussions, ideas, designs, investigations,
 | **`/inn-checkin`** | Check in current room | Runs `scripts/checkin.py` in one pass to assign the next `R###` ID, write `~/.inn/rooms/R###.md`, link session artifacts, and append a row to `~/.inn/LOBBY.md`. Refuses to duplicate active rooms; if the conversation was previously checked out, mints a new ID and notes the prior archived room(s) without reopening them. |
 | **`/inn-lobby`** | View active rooms | Fast, read-only lookup of `~/.inn/LOBBY.md` with optional filtering (e.g. `/inn-lobby etax2`) and clickable `conversation://` links. |
 | **`/inn-maid`** | Housekeeping audit | Runs `scripts/maid.py` in one pass to inspect **checked-in rooms only** (artifact changes, remaining `- [ ]` tasks, staleness, and recent chat context). Reports findings and **asks before** updating any notes or checking out rooms that look finished. |
-| **`/inn-checkout`** | Close & archive room | Records the final outcome in `~/.inn/rooms/R###.md`, removes the row from `~/.inn/LOBBY.md`, and appends it to `~/.inn/ARCHIVE.md`. |
+| **`/inn-checkout`** | Close & archive room | Runs `scripts/checkout.py` in one pass to record the final outcome in `~/.inn/rooms/R###.md`, append to `~/.inn/ARCHIVE.md`, and remove only the matching row from `~/.inn/LOBBY.md` (with atomic writes and rollback). For remote rooms without a provided outcome, reads `maid.py --room <ID> --no-api` + `rooms/<ID>.md` first and asks before closing if tasks/questions remain. |
 
 ## Data Layout
 
@@ -51,8 +51,10 @@ inn/
 ├── plugin.json
 ├── README.md
 ├── scripts/
+│   ├── inn_common.py
 │   ├── checkin.py
-│   └── maid.py
+│   ├── maid.py
+│   └── checkout.py
 └── skills/
     ├── inn-checkin/SKILL.md
     ├── inn-lobby/SKILL.md
@@ -74,12 +76,12 @@ The plugin exposes `/inn-checkin`, `/inn-lobby`, `/inn-maid`, and `/inn-checkout
 
 ### As Standalone Skills
 
-Copy the `skills/inn-*` directories into your skills folder (for example `~/.gemini/config/skills/`). If you install `/inn-checkin` or `/inn-maid` standalone, also keep `scripts/checkin.py` / `scripts/maid.py` at the expected relative path (`../../scripts/` from `skills/inn-*/`) or point to them explicitly.
+Copy the `skills/inn-*` directories into your skills folder (for example `~/.gemini/config/skills/`). If you install `/inn-checkin`, `/inn-maid`, or `/inn-checkout` standalone, also keep `scripts/inn_common.py` alongside `checkin.py` / `maid.py` / `checkout.py` at the expected relative path (`../../scripts/` from `skills/inn-*/`) or point to them explicitly.
 
 ### Optional Configuration
 
 - **`INN_DIR`**: Override the global data directory (default: `~/.inn`).
-- **`INN_BRAIN_DIR`**: Override the Antigravity brain directory used by `scripts/maid.py` (default: `~/.gemini/antigravity/brain`).
+- **`INN_BRAIN_DIR`**: Override the Antigravity brain directory used by `scripts/checkin.py` and `scripts/maid.py` (default: `~/.gemini/antigravity/brain`).
 - **Permissions**: Grant read/write access to `~/.inn/` once in your settings if you want to avoid repeated approval prompts.
 
 ## Using `/inn-maid` with Scheduled Automations

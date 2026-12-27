@@ -14,60 +14,33 @@ from __future__ import annotations
 import argparse
 import json
 import os
-import re
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-ROOM_ID_RE = re.compile(r"^(?:R|r|ห้อง\s*)?(\d+)$")
-ROOM_FILE_RE = re.compile(r"^[Rr](\d+)\.md$")
-MD_LINK_LABEL_RE = re.compile(r"^\[([^\]]+)\]\([^)]+\)$")
-CONV_ID_SAFE_RE = re.compile(r"^[0-9a-fA-F-]+$")
-CONV_LINK_RE = re.compile(r"conversation://([0-9a-fA-F-]+)", re.IGNORECASE)
-YAML_NEEDS_QUOTE_RE = re.compile(r'[:#"\'\[\]{}&*!|>%@`]|^\s|\s$|\s#\s')
+SCRIPT_DIR = Path(__file__).resolve().parent
+if str(SCRIPT_DIR) not in sys.path:
+    sys.path.insert(0, str(SCRIPT_DIR))
 
-LOBBY_HEADER = """# inn Lobby
-
-| ID | Project | Kind | Title | Status / Open Point | Artifacts | Updated | Room |
-| :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
-"""
-
-ARCHIVE_HEADER = """# inn Archive
-
-| ID | Project | Kind | Title | Outcome | Checked Out | Room |
-| :--- | :--- | :--- | :--- | :--- | :--- | :--- |
-"""
-
-VALID_KINDS = ("idea", "design", "investigate", "runbook", "doing")
-VALID_STATUSES = ("open", "waiting")
-
-
-def normalize_room_id(raw: str) -> str | None:
-    match = ROOM_ID_RE.match(raw.strip())
-    if not match:
-        return None
-    return f"R{int(match.group(1)):03d}"
-
-
-def extract_room_num(raw: str) -> int | None:
-    match = ROOM_ID_RE.match(raw.strip())
-    return int(match.group(1)) if match else None
-
-
-def split_md_row(line: str) -> list[str]:
-    stripped = line.strip()
-    if stripped.startswith("|"):
-        stripped = stripped[1:]
-    if stripped.endswith("|"):
-        stripped = stripped[:-1]
-    return [cell.strip() for cell in re.split(r"(?<!\\)\|", stripped)]
-
-
-def is_separator_row(cells: list[str]) -> bool:
-    if not cells:
-        return False
-    return all(re.match(r"^:?-{2,}:?$", c.replace(" ", "")) for c in cells if c)
+from inn_common import (
+    ARCHIVE_HEADER,
+    CONV_ID_SAFE_RE,
+    LOBBY_HEADER,
+    ROOM_FILE_RE,
+    VALID_KINDS,
+    VALID_STATUSES,
+    build_lobby_row,
+    collapse_line,
+    extract_room_num,
+    is_artifact_md,
+    normalize_room_id,
+    parse_md_table as parse_md_table_text,
+    row_id_candidate,
+    row_matches_conv,
+    sanitize_cell,
+    yaml_scalar,
+)
 
 
 def parse_md_table(path: Path) -> tuple[list[dict[str, str]], list[str]]:
@@ -77,45 +50,12 @@ def parse_md_table(path: Path) -> tuple[list[dict[str, str]], list[str]]:
         text = path.read_text(encoding="utf-8", errors="replace")
     except OSError as exc:
         return [], [f"Cannot read {path}: {exc}"]
-
-    headers: list[str] | None = None
-    rows: list[dict[str, str]] = []
-    for line in text.splitlines():
-        if not line.strip().startswith("|"):
-            continue
-        cells = split_md_row(line)
-        if not cells:
-            continue
-        if headers is None:
-            lowered = [c.lower() for c in cells]
-            if "id" in lowered and ("title" in lowered or "room" in lowered):
-                headers = lowered
-            continue
-        if is_separator_row(cells):
-            continue
-        padded = cells + [""] * max(0, len(headers) - len(cells))
-        rows.append({headers[i]: padded[i] for i in range(len(headers))})
-    return rows, []
-
-
-def row_id_candidate(row: dict[str, str]) -> str:
-    raw_id = row.get("id", "").strip()
-    link_match = MD_LINK_LABEL_RE.match(raw_id)
-    return link_match.group(1).strip() if link_match else raw_id
-
-
-def _row_matches_conv(row: dict[str, str], target_lower: str) -> bool:
-    room_cell = row.get("room", "").strip()
-    match = CONV_LINK_RE.search(room_cell)
-    if match:
-        return match.group(1).lower() == target_lower
-    return room_cell.lower() == target_lower
+    return parse_md_table_text(text), []
 
 
 def find_existing_lobby_row(rows: list[dict[str, str]], conv_id: str) -> dict[str, str] | None:
-    target = conv_id.lower()
     for row in rows:
-        if _row_matches_conv(row, target):
+        if row_matches_conv(row, conv_id):
             return row
     return None
 
@@ -125,11 +65,10 @@ def find_previous_archive_rows(
     conv_id: str,
     rooms_dir: Path,
 ) -> list[dict[str, str]]:
-    target = conv_id.lower()
     seen_ids: set[str] = set()
     previous: list[dict[str, str]] = []
     for row in rows:
-        if not _row_matches_conv(row, target):
+        if not row_matches_conv(row, conv_id):
             continue
         raw_id = row_id_candidate(row)
         prev_id = normalize_room_id(raw_id) or raw_id
@@ -182,29 +121,11 @@ def max_room_number(
     return max_num, warnings
 
 
-def sanitize_cell(text: str) -> str:
-    return " ".join(text.replace("|", "/").split())
-
-
-def collapse_line(text: str) -> str:
-    return " ".join(text.split())
-
-
 def clean_summary(text: str, max_len: int = 180) -> str:
     collapsed = collapse_line(text)
     if len(collapsed) <= max_len:
         return collapsed
     return collapsed[: max_len - 1].rstrip() + "…"
-
-
-def yaml_scalar(value: str) -> str:
-    cleaned = collapse_line(value)
-    if not cleaned:
-        return '""'
-    if YAML_NEEDS_QUOTE_RE.search(cleaned):
-        escaped = cleaned.replace("\\", "\\\\").replace('"', '\\"')
-        return f'"{escaped}"'
-    return cleaned
 
 
 def scan_artifacts(
@@ -225,9 +146,7 @@ def scan_artifacts(
         return [], [f"OSError reading {artifact_dir}: {exc}"]
 
     for name in entries:
-        if name.startswith(".") or not name.endswith(".md"):
-            continue
-        if ".resolved" in name or name.endswith(".metadata.json"):
+        if not is_artifact_md(name):
             continue
         full = artifact_dir / name
         if not full.is_file():
@@ -344,31 +263,6 @@ def build_room_markdown(
         "\n"
         "## Log\n"
         f"{checkin_log_line}"
-    )
-
-
-def build_lobby_row(
-    *,
-    room_id: str,
-    project: str,
-    kind: str,
-    title: str,
-    status: str,
-    open_point: str,
-    artifacts_cell: str,
-    today: str,
-    conv_id: str,
-) -> str:
-    status_cell = f"{status}: {sanitize_cell(open_point)}" if sanitize_cell(open_point) else status
-    return (
-        f"| {room_id} "
-        f"| {sanitize_cell(project)} "
-        f"| {sanitize_cell(kind)} "
-        f"| {sanitize_cell(title)} "
-        f"| {status_cell} "
-        f"| {artifacts_cell} "
-        f"| {today} "
-        f"| [open](conversation://{conv_id}) |"
     )
 
 

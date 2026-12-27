@@ -1,10 +1,10 @@
 ---
 name: inn-checkout
 description: >-
-  Close and archive a checked-in inn room by recording its final outcome,
-  removing it from ~/.inn/LOBBY.md, and appending it to ~/.inn/ARCHIVE.md
-  (or $INN_DIR). Use only when the user invokes /inn-checkout or explicitly
-  confirms checking out a specific room.
+  Close and archive a checked-in inn room using scripts/checkout.py to record
+  its final outcome, remove it from ~/.inn/LOBBY.md, and append it to
+  ~/.inn/ARCHIVE.md (or $INN_DIR). Use only when the user invokes /inn-checkout
+  or explicitly confirms checking out a specific room.
 disable-model-invocation: true
 ---
 
@@ -20,33 +20,31 @@ Close an active room in the global `inn` registry (`~/.inn/`, overrideable via `
 
 ## Steps
 
-1. Resolve `INN_DIR` (use `$INN_DIR` if set and non-empty, otherwise `~/.inn`).
-2. Identify the target room in `<INN_DIR>/LOBBY.md`:
-   - If the user provided a room ID (accept `R001`, `r001`, `001`, or `ห้อง 001`), normalize it to `R###` (at least 3 digits).
-   - Otherwise, match the current `conversation_id` against the `Room` column (`conversation://<uuid>`) in `LOBBY.md`.
-   - If no active room matches, stop and tell the user (suggest `/inn-lobby` to inspect active rooms).
-3. Determine the final outcome (1–2 concise lines):
-   - Use any outcome the user provided with `/inn-checkout`.
-   - Otherwise, summarize from the current conversation if checking out the current room.
-   - If checking out a different room from afar and no outcome is known yet, ask the user briefly for the outcome (or record a neutral note like `Closed via /inn-checkout` only if the user explicitly asked to close without details).
-4. Update `<INN_DIR>/rooms/<ID>.md` (if it exists):
-   - Set frontmatter `status: checked-out`, add `checked_out: <YYYY-MM-DD>`, and set `updated: <YYYY-MM-DD>`.
-   - Add or update the `## Outcome` section with the final resolution (place before `## Log` if adding it).
-   - Append `- <YYYY-MM-DD>: Checked out — <short outcome>.` to `## Log`.
-5. Remove the `<ID>` row from `<INN_DIR>/LOBBY.md` while keeping all other rows untouched.
-6. Ensure `<INN_DIR>/ARCHIVE.md` exists with the header:
+1. Identify the target and whether you already have the outcome:
+   - Target: `--room '<ID>'` if the user gave a room ID (accepts `R001`, `r001`, `001`, or `ห้อง 001`), otherwise omit `--room` and pass `--conversation-id '<conversation_id>'` (or rely on `$ANTIGRAVITY_CONVERSATION_ID`).
+   - **Fast path (1 call):** If the user already provided an outcome **or** you are checking out the **current** conversation, summarize a concise 1–2 line outcome immediately and jump to Step 3.
 
-   ```markdown
-   # inn Archive
+2. **Remote room without outcome** (closing a *different* room and no outcome was provided):
+   - Fetch that room's context in parallel in one turn:
+     - Run [maid.py](../../scripts/maid.py) with `--room '<ID>' --no-api` (gets `recent_messages`, `artifacts`, `unchecked_tasks`, `signals`, and `open_point`).
+     - Read `<INN_DIR>/rooms/<ID>.md` (gets `Summary`, `Key Points & Decided`, and `Open Questions`).
+   - Draft a concise 1–2 line `outcome` from that context.
+   - **If** `unchecked_tasks > 0`, open questions look unresolved, or `recent_messages` does not clearly indicate completion → stop and show the draft `outcome` plus the pending item(s), asking the user to confirm or adjust before running `checkout.py`.
+   - **Otherwise** (looks cleanly finished with no unchecked tasks) → proceed to Step 3 with the drafted `outcome`.
 
-   | ID | Project | Kind | Title | Outcome | Checked Out | Room |
-   | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
+3. Run [checkout.py](../../scripts/checkout.py) once (requires sibling `inn_common.py` in `scripts/`):
+
+   ```bash
+   python3 '<path-to-checkout.py>' \
+     --room '<ID>' \
+     --outcome '<1-2 line outcome>'
    ```
 
-   Append one row (replace any `|` inside cell text with `/` and collapse newlines to single spaces):
+   *(Omit `--room` and pass `--conversation-id '<conversation_id>'` when checking out the current conversation by ID. Use single quotes and escape any literal `'` as `'\''`. Optional flags: `--inn-dir '<path>'`, `--dry-run`, `--pretty`.)*
 
-   ```markdown
-   | <ID> | <project> | <kind> | <title> | <outcome> | <YYYY-MM-DD> | [open](conversation://<conversation_id>) |
-   ```
+   If the sandbox blocks writing to `~/.inn/`, retry that single command outside the sandbox.
 
-7. Confirm checkout to the user with the `<ID>`, recorded outcome, and clickable links to `ARCHIVE.md` and `rooms/<ID>.md`.
+4. Handle the JSON response and confirm to the user:
+   - `status: "checked_out"`: report the `<ID>`, recorded `outcome`, clickable `[<ID>.md](file://<room_file>)` and `[ARCHIVE.md](file://<archive_file>)` links, and any `warnings`.
+   - `status: "not_found"`: tell the user no active room matched and suggest `/inn-lobby`.
+   - `status: "error"`: report the error clearly.

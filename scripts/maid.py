@@ -20,39 +20,32 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
 
-ROOM_ID_RE = re.compile(r"^(?:R|r|ห้อง\s*)?(\d+)$")
-MD_LINK_LABEL_RE = re.compile(r"^\[([^\]]+)\]\([^)]+\)$")
-CONV_ID_SAFE_RE = re.compile(r"^[0-9a-fA-F-]+$")
-CONV_LINK_RE = re.compile(r"conversation://([0-9a-fA-F-]+)")
-MD_FILE_LINK_RE = re.compile(r"\[([^\]]+\.md)\]\([^)]+\)", re.IGNORECASE)
-MD_FILE_REF_RE = re.compile(r"([^/\s\]\[()]+\.md)\b", re.IGNORECASE)
+SCRIPT_DIR = Path(__file__).resolve().parent
+if str(SCRIPT_DIR) not in sys.path:
+    sys.path.insert(0, str(SCRIPT_DIR))
+
+from inn_common import (
+    CONV_ID_SAFE_RE,
+    CONV_LINK_RE,
+    MD_FILE_LINK_RE,
+    MD_FILE_REF_RE,
+    MD_LINK_LABEL_RE,
+    days_ago,
+    is_artifact_md,
+    is_separator_row,
+    normalize_room_id,
+    parse_frontmatter,
+    parse_iso_dt,
+    split_md_row,
+)
+
 FENCED_BLOCK_RE = re.compile(r"^([`~]{3,})[^\n]*\n.*?^\1[ \t]*$", re.MULTILINE | re.DOTALL)
 UNCHECKED_RE = re.compile(r"^\s*[-*]\s+\[\s\]\s+", re.MULTILINE)
 CHECKED_RE = re.compile(r"^\s*[-*]\s+\[[xX]\]\s+", re.MULTILINE)
 USER_REQ_RE = re.compile(r"<USER_REQUEST>\s*(.*?)\s*</USER_REQUEST>", re.DOTALL)
 LOOPBACK_HOSTS = {"localhost", "127.0.0.1", "::1"}
-
-
-def normalize_room_id(raw: str) -> str | None:
-    match = ROOM_ID_RE.match(raw.strip())
-    if not match:
-        return None
-    return f"R{int(match.group(1)):03d}"
-
-
-def split_md_row(line: str) -> list[str]:
-    stripped = line.strip()
-    if stripped.startswith("|"):
-        stripped = stripped[1:]
-    if stripped.endswith("|"):
-        stripped = stripped[:-1]
-    return [cell.strip() for cell in re.split(r"(?<!\\)\|", stripped)]
-
-
-def is_separator_row(cells: list[str]) -> bool:
-    if not cells:
-        return False
-    return all(re.match(r"^:?-{2,}:?$", c.replace(" ", "")) for c in cells if c)
+MAX_API_PAGES = 10
+API_PAGE_SIZE = 100
 
 
 def parse_lobby(lobby_path: Path) -> tuple[list[dict[str, str]], list[str]]:
@@ -95,34 +88,6 @@ def parse_lobby(lobby_path: Path) -> tuple[list[dict[str, str]], list[str]]:
     return rows, warnings
 
 
-def parse_frontmatter(text: str) -> tuple[dict[str, str], str]:
-    if not text.startswith("---\n"):
-        return {}, text
-    end = text.find("\n---\n", 4)
-    if end == -1:
-        return {}, text
-    fm_block = text[4:end]
-    body = text[end + 5 :]
-    meta: dict[str, str] = {}
-    for line in fm_block.splitlines():
-        stripped = line.strip()
-        if not stripped or stripped.startswith("#"):
-            continue
-        if ":" not in stripped:
-            continue
-        key, val = stripped.split(":", 1)
-        val = val.strip()
-        if val.startswith('"') and val.endswith('"') and len(val) >= 2:
-            val = re.sub(r'\\(["\\])', r"\1", val[1:-1])
-        elif val.startswith("'") and val.endswith("'") and len(val) >= 2:
-            val = val[1:-1].replace("''", "'")
-        else:
-            # Strip YAML-style inline comments (" # ...") while keeping issue refs like "#195".
-            val = re.sub(r"\s+#\s+.*$", "", val).strip()
-        meta[key.strip().lower()] = val
-    return meta, body
-
-
 def extract_linked_artifact_names(body: str) -> set[str]:
     names: set[str] = set()
     in_artifacts = False
@@ -139,31 +104,6 @@ def extract_linked_artifact_names(body: str) -> set[str]:
                 for match in MD_FILE_REF_RE.findall(line):
                     names.add(match)
     return names
-
-
-def parse_iso_dt(value: str | None) -> datetime | None:
-    if not value:
-        return None
-    raw = value.strip()
-    if not raw:
-        return None
-    try:
-        if len(raw) == 10 and re.match(r"^\d{4}-\d{2}-\d{2}$", raw):
-            return datetime.strptime(raw, "%Y-%m-%d").replace(tzinfo=timezone.utc)
-        if raw.endswith("Z"):
-            raw = raw[:-1] + "+00:00"
-        dt = datetime.fromisoformat(raw)
-        if dt.tzinfo is None:
-            dt = dt.replace(tzinfo=timezone.utc)
-        return dt.astimezone(timezone.utc)
-    except ValueError:
-        return None
-
-
-def days_ago(dt: datetime | None, now: datetime) -> int | None:
-    if dt is None:
-        return None
-    return max(0, (now.date() - dt.date()).days)
 
 
 def fetch_conversations_map() -> tuple[dict[str, dict[str, Any]], str | None]:
@@ -187,8 +127,8 @@ def fetch_conversations_map() -> tuple[dict[str, dict[str, Any]], str | None]:
 
     conv_map: dict[str, dict[str, Any]] = {}
     page_token: str | None = None
-    for _ in range(10):
-        payload: dict[str, Any] = {"pageSize": 100, "includeArchived": True}
+    for _ in range(MAX_API_PAGES):
+        payload: dict[str, Any] = {"pageSize": API_PAGE_SIZE, "includeArchived": True}
         if page_token:
             payload["pageToken"] = page_token
         req = urllib.request.Request(
@@ -223,6 +163,12 @@ def fetch_conversations_map() -> tuple[dict[str, dict[str, Any]], str | None]:
         page_token = data.get("nextPageToken") or None
         if not page_token:
             break
+    else:
+        if page_token:
+            return (
+                conv_map,
+                f"ConversationService results truncated at {MAX_API_PAGES * API_PAGE_SIZE} conversations",
+            )
 
     return conv_map, None
 
@@ -332,11 +278,7 @@ def scan_artifacts(
         return [], [], [], 0, 0, f"OSError reading {brain_dir}: {exc}"
 
     for name in entries:
-        if name.startswith("."):
-            continue
-        if not name.endswith(".md"):
-            continue
-        if ".resolved" in name or name.endswith(".metadata.json"):
+        if not is_artifact_md(name):
             continue
 
         full = brain_dir / name
@@ -372,7 +314,7 @@ def scan_artifacts(
         if not is_new:
             if baseline_mtime is not None and stat.st_mtime > baseline_mtime + 2:
                 is_modified = True
-            elif baseline_mtime is None and baseline_date is not None and mtime_dt.date() > baseline_date.date():
+            elif baseline_mtime is None and baseline_date is not None and mtime_dt.astimezone().date() > baseline_date.date():
                 is_modified = True
 
         if is_new:
@@ -434,7 +376,7 @@ def inspect_room(
     last_synced_str = meta.get("last_synced", "").strip()
     last_synced_dt = parse_iso_dt(last_synced_str)
     baseline_mtime = last_synced_dt.timestamp() if last_synced_dt is not None else room_mtime
-    room_days_old = days_ago(updated_dt, now)
+    room_days_old = days_ago(updated_str, now)
 
     chat_info: dict[str, Any] = conv_map.get(conv_id, {}) if conv_id else {}
     chat_updated_dt = parse_iso_dt(chat_info.get("updateTime"))

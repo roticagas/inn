@@ -21,7 +21,7 @@ Audit **only** the rooms already checked in to `<INN_DIR>/LOBBY.md` (default: `~
 
 ## Steps
 
-1. Run the single-shot scanner script [maid.py](../../scripts/maid.py):
+1. Run the single-shot scanner script [maid.py](../../scripts/maid.py) (requires sibling `inn_common.py` in `scripts/`):
    ```bash
    python3 <path-to-maid.py>
    ```

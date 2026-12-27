@@ -22,7 +22,7 @@ Register the current conversation as a numbered room in the global `inn` registr
 
 ## Fast Path (One Tool Call)
 
-Run [checkin.py](../../scripts/checkin.py) **once on your first turn**. Do **not** run `env`, `ls`, or read `LOBBY.md`, `ARCHIVE.md`, or `rooms/` beforehand — the script handles directory initialization, duplicate detection, ID allocation, artifact discovery, timestamps, Markdown table escaping, and file writes in one shot.
+Run [checkin.py](../../scripts/checkin.py) **once on your first turn** (requires sibling `inn_common.py` in `scripts/`). Do **not** run `env`, `ls`, or read `LOBBY.md`, `ARCHIVE.md`, or `rooms/` beforehand — the script handles directory initialization, duplicate detection, ID allocation, artifact discovery, timestamps, Markdown table escaping, and file writes in one shot.
 
 1. Pull these values directly from the session metadata already in context (plus any note the user passed with `/inn-checkin`):
    - `--conversation-id`: `Conversation ID` from session metadata (or omit to let the script read `$ANTIGRAVITY_CONVERSATION_ID`).
