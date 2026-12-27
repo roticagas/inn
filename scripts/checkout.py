@@ -7,7 +7,8 @@ Closes an active room in `$INN_DIR/LOBBY.md` (default: `~/.inn`) in one call:
 - Removes only the matching row from `$INN_DIR/LOBBY.md` (preserving all other lines)
 - Uses atomic temp-file replacement and restores modified files on partial failure
 - Archives the linked Antigravity conversation by default via local `ConversationService`
-  (disable with `--no-archive-conversation`); API failures emit warnings without rolling back
+  (skips self-checkout of the active conversation to avoid canceling the turn; disable with
+  `--no-archive-conversation`); API failures emit warnings without rolling back
 """
 
 from __future__ import annotations
@@ -232,6 +233,7 @@ def main() -> int:
                 pretty=args.pretty,
             )
 
+        current_conv_id = os.environ.get("ANTIGRAVITY_CONVERSATION_ID", "").strip()
         if args.no_archive_conversation:
             conversation_archive_status = "skipped_flag"
         elif not conv_id:
@@ -241,6 +243,11 @@ def main() -> int:
             conversation_archive_status = "failed"
             warnings.append(
                 f"Invalid conversation_id format; skipped archiving conversation: {conv_id}"
+            )
+        elif current_conv_id and conv_id.lower() == current_conv_id.lower():
+            conversation_archive_status = "skipped_self"
+            warnings.append(
+                "Skipped archiving the active conversation; archive it manually or via another chat."
             )
         else:
             archived, archive_err = archive_conversation(conv_id)

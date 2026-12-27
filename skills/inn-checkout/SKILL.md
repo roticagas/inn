@@ -11,7 +11,7 @@ disable-model-invocation: true
 
 # inn-checkout
 
-Close an active room in the global `inn` registry (`~/.inn/`, overrideable via `$INN_DIR`), move it from `LOBBY.md` to `ARCHIVE.md`, and archive the linked Antigravity conversation by default (keeping its transcript intact; pass `--no-archive-conversation` to leave the chat unarchived).
+Close an active room in the global `inn` registry (`~/.inn/`, overrideable via `$INN_DIR`), move it from `LOBBY.md` to `ARCHIVE.md`, and archive the linked Antigravity conversation by default when checking out another room (keeping its transcript intact; self-checkout of the active conversation returns `skipped_self` so this turn finishes cleanly; pass `--no-archive-conversation` to leave a remote chat unarchived).
 
 ## Rules
 
@@ -45,7 +45,7 @@ Close an active room in the global `inn` registry (`~/.inn/`, overrideable via `
 
    If the sandbox blocks writing to `~/.inn/`, retry that single `checkout.py` command outside the sandbox.
 
-   If `status: "checked_out"` succeeds **but** `conversation_archive_status: "failed"` (for example, because the sandbox blocked `ANTIGRAVITY_LS_ADDRESS`), do **not** re-run `checkout.py` (it will return `not_found`). Either call `ConversationService/UpdateConversation` directly outside the sandbox with the returned `conversation_id` (`{"conversationId": "<id>", "annotations": {"archived": true}}`) or report the warning to the user.
+   If `status: "checked_out"` succeeds **but** `conversation_archive_status: "failed"` (for example, because the sandbox blocked `ANTIGRAVITY_LS_ADDRESS`), do **not** re-run `checkout.py` (it will return `not_found`). Either call `ConversationService/UpdateConversation` directly outside the sandbox with the returned `conversation_id` (`{"conversationId": "<id>", "annotations": {"archived": true}}`) or report the warning to the user. If `conversation_archive_status` is `"skipped_self"`, do **not** call `UpdateConversation` manually—report the warning and let the user archive this chat manually or from another chat.
 
 4. Handle the JSON response and confirm to the user:
    - `status: "checked_out"`: report the `<ID>`, recorded `outcome`, clickable `[<ID>.md](file://<room_file>)` and `[ARCHIVE.md](file://<archive_file>)` links, whether the Antigravity conversation was archived (`conversation_archived` / `conversation_archive_status`), and any `warnings`.

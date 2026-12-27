@@ -242,6 +242,91 @@ class TestCheckout(unittest.TestCase):
                 {"conversationId": conv_id, "annotations": {"archived": True}},
             )
 
+    def test_checkout_skips_archiving_active_conversation(self) -> None:
+        captured: list[object] = []
+
+        def fake_urlopen(req, timeout=5):
+            captured.append(req)
+            return _FakeResp("{}")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            inn_dir = Path(tmp) / "inn"
+            self_conv_id = "12345678-aaaa-bbbb-cccc-111111111111"
+            remote_conv_id = "87654321-dddd-eeee-ffff-222222222222"
+            run_script(
+                CHECKIN_SCRIPT,
+                "--inn-dir", str(inn_dir),
+                "--conversation-id", self_conv_id,
+                "--project", "p-self",
+                "--kind", "idea",
+                "--title", "Self room",
+            )
+            run_script(
+                CHECKIN_SCRIPT,
+                "--inn-dir", str(inn_dir),
+                "--conversation-id", remote_conv_id,
+                "--project", "p-remote",
+                "--kind", "design",
+                "--title", "Remote room",
+            )
+
+            env = {
+                "ANTIGRAVITY_LS_ADDRESS": "127.0.0.1:9999",
+                "ANTIGRAVITY_CSRF_TOKEN": "tok-self",
+                "ANTIGRAVITY_CONVERSATION_ID": self_conv_id.upper(),
+            }
+            with mock.patch.dict(os.environ, env, clear=False), mock.patch.object(
+                checkout_mod.urllib.request, "urlopen", side_effect=fake_urlopen
+            ):
+                # Self-checkout checks env var (case-insensitive), even if --conversation-id differs.
+                buf_self = io.StringIO()
+                with mock.patch.object(
+                    sys,
+                    "argv",
+                    [
+                        "checkout.py",
+                        "--inn-dir", str(inn_dir),
+                        "--room", "R001",
+                        "--conversation-id", remote_conv_id,
+                        "--outcome", "Closed from self",
+                    ],
+                ), redirect_stdout(buf_self):
+                    code_self = checkout_mod.main()
+                res_self = json.loads(buf_self.getvalue())
+
+                # Remote checkout from this same active conversation still archives.
+                buf_remote = io.StringIO()
+                with mock.patch.object(
+                    sys,
+                    "argv",
+                    [
+                        "checkout.py",
+                        "--inn-dir", str(inn_dir),
+                        "--room", "R002",
+                        "--outcome", "Closed remote",
+                    ],
+                ), redirect_stdout(buf_remote):
+                    code_remote = checkout_mod.main()
+                res_remote = json.loads(buf_remote.getvalue())
+
+            self.assertEqual(code_self, 0)
+            self.assertEqual(res_self["status"], "checked_out")
+            self.assertFalse(res_self["conversation_archived"])
+            self.assertEqual(res_self["conversation_archive_status"], "skipped_self")
+            self.assertEqual(len(res_self["warnings"]), 1)
+            self.assertIn("active conversation", res_self["warnings"][0])
+
+            self.assertEqual(code_remote, 0)
+            self.assertEqual(res_remote["status"], "checked_out")
+            self.assertTrue(res_remote["conversation_archived"])
+            self.assertEqual(res_remote["conversation_archive_status"], "archived")
+            self.assertEqual(res_remote["warnings"], [])
+            self.assertEqual(len(captured), 1)
+            self.assertEqual(
+                json.loads(captured[0].data.decode("utf-8")),
+                {"conversationId": remote_conv_id, "annotations": {"archived": True}},
+            )
+
     def test_checkout_archive_failure_warns_without_rollback(self) -> None:
         http_err = urllib.error.HTTPError(
             url="http://127.0.0.1:9999/product.v1.ConversationService/UpdateConversation",
