@@ -2,11 +2,12 @@
   "name": "inn",
   "displayName": "inn",
   "version": "0.1.0",
-  "description": "Local-first session and artifact registry across projects using an Inn metaphor (/inn-checkin, /inn-lobby, /inn-maid, /inn-checkout). Tracks ongoing discussions, ideas, designs, investigations, and runbooks in ~/.inn/ without touching GitHub Issues or normal chat turns.",
+  "description": "Local-first session and artifact registry across projects using an Inn metaphor (/inn-checkin, /inn-lobby, /inn-maid, /inn-knock, /inn-checkout). Tracks ongoing discussions, ideas, designs, investigations, and runbooks in ~/.inn/ without touching GitHub Issues or normal chat turns.",
   "repository": "https://github.com/roticagas/inn",
   "suggestedPrompts": [
     "/inn-checkin Check in this conversation as a new room",
     "/inn-lobby Show all active rooms across projects",
-    "/inn-maid Audit checked-in rooms for updates and checkout candidates"
+    "/inn-maid Audit checked-in rooms for updates and checkout candidates",
+    "/inn-knock Knock on a quiet room for a quick next step"
   ]
 }

@@ -19,6 +19,7 @@ Built for keeping track of *ongoing discussions, ideas, designs, investigations,
 | **`/inn-checkin`** | Check in current room | Runs `scripts/checkin.py` in one pass to assign the next `R###` ID, write `~/.inn/rooms/R###.md`, link session artifacts, and append a row to `~/.inn/LOBBY.md`. Refuses to duplicate active rooms; if the conversation was previously checked out, mints a new ID and notes the prior archived room(s) without reopening them. |
 | **`/inn-lobby`** | View active rooms | Fast, read-only lookup of `~/.inn/LOBBY.md` with optional filtering (e.g. `/inn-lobby etax2`) and clickable `conversation://` links. |
 | **`/inn-maid`** | Housekeeping audit | Runs `scripts/maid.py` in one pass to inspect **checked-in rooms only** (artifact changes, remaining `- [ ]` tasks, staleness, and recent chat context). Reports findings and **asks before** updating any notes or checking out rooms that look finished. |
+| **`/inn-knock`** | Knock on one room | Runs `scripts/knock.py` to pick **one** active room weighted toward long-stay/quiet rooms (tracking cooldown and snooze in `~/.inn/.knock.json`) and presents a short teaser with quick options: decide, 15-min next step, snooze, or check out. |
 | **`/inn-checkout`** | Close & archive room | Runs `scripts/checkout.py` in one pass to record the final outcome in `~/.inn/rooms/R###.md`, append to `~/.inn/ARCHIVE.md`, and remove only the matching row from `~/.inn/LOBBY.md` (with atomic writes and rollback). For remote rooms without a provided outcome, reads `maid.py --room <ID> --no-api` + `rooms/<ID>.md` first and asks before closing if tasks/questions remain. |
 
 ## Data Layout
@@ -29,6 +30,7 @@ Default location: `~/.inn/` (override with the `INN_DIR` environment variable).
 ~/.inn/
 ├── LOBBY.md       # Compact 1-row-per-room active index
 ├── ARCHIVE.md     # Checked-out history with final outcomes
+├── .knock.json    # Optional cooldown & snooze state for /inn-knock
 └── rooms/
     ├── R001.md
     └── R002.md
@@ -54,11 +56,13 @@ inn/
 │   ├── inn_common.py
 │   ├── checkin.py
 │   ├── maid.py
+│   ├── knock.py
 │   └── checkout.py
 └── skills/
     ├── inn-checkin/SKILL.md
     ├── inn-lobby/SKILL.md
     ├── inn-maid/SKILL.md
+    ├── inn-knock/SKILL.md
     └── inn-checkout/SKILL.md
 ```
 
@@ -72,11 +76,11 @@ Clone or symlink this repository into your global Antigravity plugins directory:
 git clone https://github.com/roticagas/inn.git ~/.gemini/config/plugins/inn
 ```
 
-The plugin exposes `/inn-checkin`, `/inn-lobby`, `/inn-maid`, and `/inn-checkout` automatically on the next turn (with no hooks and no always-on rules).
+The plugin exposes `/inn-checkin`, `/inn-lobby`, `/inn-maid`, `/inn-knock`, and `/inn-checkout` automatically on the next turn (with no hooks and no always-on rules).
 
 ### As Standalone Skills
 
-Copy the `skills/inn-*` directories into your skills folder (for example `~/.gemini/config/skills/`). If you install `/inn-checkin`, `/inn-maid`, or `/inn-checkout` standalone, also keep `scripts/inn_common.py` alongside `checkin.py` / `maid.py` / `checkout.py` at the expected relative path (`../../scripts/` from `skills/inn-*/`) or point to them explicitly.
+Copy the `skills/inn-*` directories into your skills folder (for example `~/.gemini/config/skills/`). If you install `/inn-checkin`, `/inn-maid`, `/inn-knock`, or `/inn-checkout` standalone, also keep `scripts/inn_common.py` alongside `checkin.py` / `maid.py` / `knock.py` / `checkout.py` at the expected relative path (`../../scripts/` from `skills/inn-*/`) or point to them explicitly.
 
 ### Optional Configuration
 
