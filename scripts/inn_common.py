@@ -371,6 +371,31 @@ def _resolve_tz(now: datetime, tz: tzinfo | None) -> tzinfo:
     return now.astimezone().tzinfo or timezone.utc
 
 
+def parse_local_date(
+    value: datetime | str | None,
+    *,
+    tz: tzinfo | None = None,
+) -> date | None:
+    if value is None:
+        return None
+    local_tz = tz or datetime.now().astimezone().tzinfo or timezone.utc
+    if isinstance(value, str):
+        raw = value.strip()
+        if not raw:
+            return None
+        if DATE_ONLY_RE.match(raw):
+            try:
+                return date.fromisoformat(raw)
+            except ValueError:
+                return None
+        parsed = parse_iso_dt(raw)
+        if parsed is None:
+            return None
+        return parsed.astimezone(local_tz).date()
+    dt = value if value.tzinfo is not None else value.replace(tzinfo=timezone.utc)
+    return dt.astimezone(local_tz).date()
+
+
 def days_ago(
     value: datetime | str | None,
     now: datetime,
@@ -382,23 +407,7 @@ def days_ago(
     local_tz = _resolve_tz(now, tz)
     now_aware = now if now.tzinfo is not None else now.replace(tzinfo=timezone.utc)
     today_local = now_aware.astimezone(local_tz).date()
-
-    if isinstance(value, str):
-        raw = value.strip()
-        if not raw:
-            return None
-        if DATE_ONLY_RE.match(raw):
-            try:
-                target_date = date.fromisoformat(raw)
-            except ValueError:
-                return None
-        else:
-            parsed = parse_iso_dt(raw)
-            if parsed is None:
-                return None
-            target_date = parsed.astimezone(local_tz).date()
-    else:
-        dt = value if value.tzinfo is not None else value.replace(tzinfo=timezone.utc)
-        target_date = dt.astimezone(local_tz).date()
-
+    target_date = parse_local_date(value, tz=local_tz)
+    if target_date is None:
+        return None
     return max(0, (today_local - target_date).days)

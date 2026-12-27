@@ -15,7 +15,7 @@ import re
 import sys
 import urllib.error
 import urllib.request
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone, tzinfo
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
@@ -30,12 +30,16 @@ from inn_common import (
     MD_FILE_LINK_RE,
     MD_FILE_REF_RE,
     MD_LINK_LABEL_RE,
+    ROOM_FILE_RE,
     days_ago,
+    extract_row_conv_id,
     is_artifact_md,
     is_separator_row,
     normalize_room_id,
     parse_frontmatter,
     parse_iso_dt,
+    parse_local_date,
+    parse_md_table,
     split_md_row,
 )
 
@@ -154,6 +158,8 @@ def fetch_conversations_map() -> tuple[dict[str, dict[str, Any]], str | None]:
                 "title": ann.get("title") or st.get("summary") or "",
                 "summary": st.get("summary") or "",
                 "projectId": meta.get("projectId") or "",
+                "parentConversationId": meta.get("parentConversationId") or "",
+                "createTime": meta.get("createTime") or "",
                 "updateTime": st.get("updateTime") or "",
                 "runState": st.get("runState") or "",
                 "archived": bool(ann.get("archived")),
@@ -469,6 +475,155 @@ def inspect_room(
     }
 
 
+def collect_known_registry(
+    all_lobby_rows: list[dict[str, str]],
+    archive_path: Path,
+    rooms_dir: Path,
+    local_tz: tzinfo | None = None,
+) -> tuple[set[str], dict[str, str], date | None, list[str]]:
+    known_conv_ids: set[str] = set()
+    conv_project_names: dict[str, str] = {}
+    latest_created: date | None = None
+    warnings: list[str] = []
+
+    if rooms_dir.is_dir():
+        try:
+            entries = sorted(os.listdir(rooms_dir))
+        except OSError as exc:
+            entries = []
+            warnings.append(f"Cannot list rooms directory {rooms_dir}: {exc}")
+        for name in entries:
+            if not ROOM_FILE_RE.match(name):
+                continue
+            room_path = rooms_dir / name
+            if not room_path.is_file():
+                continue
+            try:
+                raw = room_path.read_text(encoding="utf-8", errors="replace")
+            except OSError as exc:
+                warnings.append(f"Cannot read room file {room_path}: {exc}")
+                continue
+            meta, _ = parse_frontmatter(raw)
+            cid = meta.get("conversation_id", "").strip().lower()
+            project = meta.get("project", "").strip()
+            if cid:
+                known_conv_ids.add(cid)
+                if project:
+                    conv_project_names[cid] = project
+            created_date = parse_local_date(meta.get("created"), tz=local_tz)
+            if created_date is not None and (latest_created is None or created_date > latest_created):
+                latest_created = created_date
+
+    lobby_latest_updated: date | None = None
+    for row in all_lobby_rows:
+        cid = extract_row_conv_id(row).strip().lower()
+        project = row.get("project", "").strip()
+        if cid:
+            known_conv_ids.add(cid)
+            if project and cid not in conv_project_names:
+                conv_project_names[cid] = project
+        updated_date = parse_local_date(row.get("updated"), tz=local_tz)
+        if updated_date is not None and (
+            lobby_latest_updated is None or updated_date > lobby_latest_updated
+        ):
+            lobby_latest_updated = updated_date
+
+    archive_latest_checked_out: date | None = None
+    if archive_path.is_file():
+        try:
+            archive_rows = parse_md_table(archive_path.read_text(encoding="utf-8", errors="replace"))
+        except OSError as exc:
+            archive_rows = []
+            warnings.append(f"Cannot read archive file {archive_path}: {exc}")
+        for row in archive_rows:
+            cid = extract_row_conv_id(row).strip().lower()
+            project = row.get("project", "").strip()
+            if cid:
+                known_conv_ids.add(cid)
+                if project and cid not in conv_project_names:
+                    conv_project_names[cid] = project
+            co_date = parse_local_date(row.get("checked out"), tz=local_tz)
+            if co_date is not None and (
+                archive_latest_checked_out is None or co_date > archive_latest_checked_out
+            ):
+                archive_latest_checked_out = co_date
+
+    latest_checkin = latest_created or lobby_latest_updated or archive_latest_checked_out
+    return known_conv_ids, conv_project_names, latest_checkin, warnings
+
+
+def find_new_unchecked_conversations(
+    conv_map: dict[str, dict[str, Any]],
+    known_conv_ids: set[str],
+    conv_project_names: dict[str, str],
+    latest_checkin_date: date | None,
+    now: datetime,
+    *,
+    project_filter: str | None = None,
+    current_conv_id: str = "",
+    local_tz: tzinfo | None = None,
+) -> list[dict[str, Any]]:
+    resolved_tz = local_tz or datetime.now().astimezone().tzinfo or timezone.utc
+    project_id_to_name: dict[str, str] = {}
+    for cid, info in conv_map.items():
+        pid = (info.get("projectId") or "").strip()
+        pname = conv_project_names.get(cid.lower(), "")
+        if pid and pname and pid not in project_id_to_name:
+            project_id_to_name[pid] = pname
+
+    needle = project_filter.strip().lower() if project_filter else ""
+    current_lower = current_conv_id.strip().lower()
+    candidates: list[tuple[float, float, str, dict[str, Any]]] = []
+
+    for cid, info in conv_map.items():
+        if info.get("archived"):
+            continue
+        if (info.get("parentConversationId") or "").strip():
+            continue
+        if cid.lower() in known_conv_ids:
+            continue
+
+        raw_create = (info.get("createTime") or "").strip()
+        raw_update = (info.get("updateTime") or "").strip()
+        create_date = parse_local_date(raw_create or raw_update, tz=resolved_tz)
+        if latest_checkin_date is not None and (
+            create_date is None or create_date < latest_checkin_date
+        ):
+            continue
+
+        project_id = (info.get("projectId") or "").strip()
+        project_name = project_id_to_name.get(project_id, "")
+        if needle and needle not in project_name.lower() and needle not in project_id.lower():
+            continue
+
+        create_dt = parse_iso_dt(raw_create) or parse_iso_dt(raw_update)
+        update_dt = parse_iso_dt(raw_update) or create_dt
+        candidates.append(
+            (
+                create_dt.timestamp() if create_dt else 0.0,
+                update_dt.timestamp() if update_dt else 0.0,
+                cid,
+                {
+                    "conversation_id": cid,
+                    "conversation_link": f"conversation://{cid}",
+                    "title": info.get("title", ""),
+                    "project_id": project_id,
+                    "project": project_name,
+                    "create_date": create_date.isoformat() if create_date else "",
+                    "createTime": raw_create,
+                    "updateTime": raw_update,
+                    "days_idle": days_ago(update_dt, now, tz=resolved_tz),
+                    "runState": info.get("runState", ""),
+                    "pinned": bool(info.get("pinned")),
+                    "is_current": bool(current_lower and cid.lower() == current_lower),
+                },
+            )
+        )
+
+    candidates.sort(key=lambda item: (item[0], item[1], item[2]), reverse=True)
+    return [item[3] for item in candidates]
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(
         description="Read-only scanner for checked-in `inn` rooms."
@@ -492,6 +647,11 @@ def main() -> int:
         help="Days without activity before flagging a room as stale (default: 7).",
     )
     parser.add_argument(
+        "--new-since-checkin",
+        action="store_true",
+        help="Also list unarchived top-level conversations created on or after the latest check-in date.",
+    )
+    parser.add_argument(
         "--no-api",
         action="store_true",
         help="Skip calling the local ConversationService API.",
@@ -502,10 +662,12 @@ def main() -> int:
     inn_dir = Path(os.path.expanduser(args.inn_dir))
     brain_root = Path(os.path.expanduser(args.brain_dir))
     lobby_path = inn_dir / "LOBBY.md"
+    archive_path = inn_dir / "ARCHIVE.md"
     rooms_dir = inn_dir / "rooms"
     now = datetime.now(timezone.utc)
 
-    lobby_rows, lobby_warnings = parse_lobby(lobby_path)
+    all_lobby_rows, lobby_warnings = parse_lobby(lobby_path)
+    lobby_rows = list(all_lobby_rows)
     if args.room:
         target = normalize_room_id(args.room)
         if not target:
@@ -519,8 +681,10 @@ def main() -> int:
 
     conv_map: dict[str, dict[str, Any]] = {}
     api_warning: str | None = None
-    if lobby_rows and not args.no_api:
+    if (lobby_rows or args.new_since_checkin) and not args.no_api:
         conv_map, api_warning = fetch_conversations_map()
+    elif args.new_since_checkin and args.no_api:
+        api_warning = "--new-since-checkin requires ConversationService API (skipped with --no-api)"
 
     rooms = [
         inspect_room(row, rooms_dir, brain_root, conv_map, now, max(1, args.stale_days))
@@ -535,6 +699,32 @@ def main() -> int:
         "warnings": lobby_warnings + ([api_warning] if api_warning else []),
         "rooms": rooms,
     }
+
+    if args.new_since_checkin:
+        local_tz = datetime.now().astimezone().tzinfo or timezone.utc
+        known_conv_ids, conv_project_names, latest_checkin, registry_warnings = (
+            collect_known_registry(
+                all_lobby_rows, archive_path, rooms_dir, local_tz=local_tz
+            )
+        )
+        report["warnings"].extend(registry_warnings)
+        unchecked = (
+            find_new_unchecked_conversations(
+                conv_map,
+                known_conv_ids,
+                conv_project_names,
+                latest_checkin,
+                now,
+                project_filter=args.project,
+                current_conv_id=os.environ.get("ANTIGRAVITY_CONVERSATION_ID", ""),
+                local_tz=local_tz,
+            )
+            if not args.no_api
+            else []
+        )
+        report["latest_checkin_date"] = latest_checkin.isoformat() if latest_checkin else None
+        report["unchecked_count"] = len(unchecked)
+        report["unchecked_conversations"] = unchecked
 
     indent = 2 if args.pretty else None
     print(json.dumps(report, ensure_ascii=False, indent=indent))

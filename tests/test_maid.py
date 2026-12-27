@@ -6,6 +6,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from unittest import mock
 
@@ -95,6 +96,306 @@ class TestMaid(unittest.TestCase):
             _, warning = maid_mod.fetch_conversations_map()
         self.assertIsNotNone(warning)
         self.assertIn("truncated", warning)
+
+    def test_maid_default_omits_unchecked_conversations(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            inn_dir = root / "inn"
+            brain_dir = root / "brain"
+            conv_id = "11111111-1111-1111-1111-111111111111"
+            subprocess.run(
+                [
+                    sys.executable, str(CHECKIN_SCRIPT),
+                    "--inn-dir", str(inn_dir),
+                    "--brain-dir", str(brain_dir),
+                    "--conversation-id", conv_id,
+                    "--project", "inn",
+                    "--kind", "design",
+                    "--title", "Checked-in room",
+                ],
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+            proc = subprocess.run(
+                [
+                    sys.executable, str(MAID_SCRIPT),
+                    "--inn-dir", str(inn_dir),
+                    "--brain-dir", str(brain_dir),
+                    "--no-api",
+                ],
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+            report = json.loads(proc.stdout)
+            self.assertNotIn("unchecked_conversations", report)
+            self.assertNotIn("latest_checkin_date", report)
+
+    def test_maid_new_since_checkin_with_no_api_warns(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            inn_dir = root / "inn"
+            brain_dir = root / "brain"
+            inn_dir.mkdir(parents=True)
+            (inn_dir / "LOBBY.md").write_text(
+                "# inn Lobby\n\n"
+                "| ID | Project | Kind | Title | Status / Open Point | Artifacts | Updated | Room |\n"
+                "| :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |\n",
+                encoding="utf-8",
+            )
+            proc = subprocess.run(
+                [
+                    sys.executable, str(MAID_SCRIPT),
+                    "--inn-dir", str(inn_dir),
+                    "--brain-dir", str(brain_dir),
+                    "--new-since-checkin",
+                    "--no-api",
+                ],
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+            report = json.loads(proc.stdout)
+            self.assertEqual(report["unchecked_count"], 0)
+            self.assertEqual(report["unchecked_conversations"], [])
+            self.assertTrue(any("--new-since-checkin" in w for w in report["warnings"]))
+
+    def test_find_new_unchecked_conversations_filters_by_local_date_and_registry(self) -> None:
+        bkk = timezone(timedelta(hours=7))
+        now = datetime(2026, 12, 27, 16, 0, tzinfo=bkk).astimezone(timezone.utc)
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            inn_dir = root / "inn"
+            rooms_dir = inn_dir / "rooms"
+            rooms_dir.mkdir(parents=True)
+
+            lobby_cid = "aaaaaaaa-1111-1111-1111-111111111111"
+            archive_cid = "bbbbbbbb-2222-2222-2222-222222222222"
+            (rooms_dir / "R001.md").write_text(
+                "---\n"
+                "id: R001\n"
+                "project: inn\n"
+                f"conversation_id: {lobby_cid}\n"
+                "created: 2026-12-27\n"
+                "updated: 2026-12-27\n"
+                "---\n",
+                encoding="utf-8",
+            )
+            (inn_dir / "ARCHIVE.md").write_text(
+                "# inn Archive\n\n"
+                "| ID | Project | Kind | Title | Outcome | Checked Out | Room |\n"
+                "| :--- | :--- | :--- | :--- | :--- | :--- | :--- |\n"
+                f"| R000 | etax2 | idea | Old | Done | 2026-12-20 | [open](conversation://{archive_cid}) |\n",
+                encoding="utf-8",
+            )
+            all_lobby_rows = [
+                {
+                    "id": "R001",
+                    "project": "inn",
+                    "updated": "2026-12-27",
+                    "room": f"[open](conversation://{lobby_cid})",
+                }
+            ]
+
+            known, proj_names, latest_date, reg_warnings = maid_mod.collect_known_registry(
+                all_lobby_rows, inn_dir / "ARCHIVE.md", rooms_dir, local_tz=bkk
+            )
+            self.assertEqual(reg_warnings, [])
+            self.assertEqual(latest_date, date(2026, 12, 27))
+            self.assertIn(lobby_cid, known)
+            self.assertIn(archive_cid, known)
+
+            conv_map = {
+                lobby_cid: {
+                    "title": "Lobby room",
+                    "projectId": "proj-inn",
+                    "parentConversationId": "",
+                    "createTime": "2026-12-27T02:00:00Z",
+                    "updateTime": "2026-12-27T03:00:00Z",
+                    "archived": False,
+                },
+                archive_cid: {
+                    "title": "Archived room",
+                    "projectId": "proj-etax",
+                    "parentConversationId": "",
+                    "createTime": "2026-12-27T04:00:00Z",
+                    "updateTime": "2026-12-27T04:00:00Z",
+                    "archived": False,
+                },
+                "cccccccc-3333-3333-3333-333333333333": {
+                    "title": "Started early local day (UTC prev day)",
+                    "projectId": "proj-inn",
+                    "parentConversationId": "",
+                    "createTime": "2026-12-26T18:30:00Z",  # 2026-12-27 01:30 +07:00
+                    "updateTime": "2026-12-26T19:00:00Z",
+                    "archived": False,
+                },
+                "dddddddd-4444-4444-4444-444444444444": {
+                    "title": "Created yesterday local time",
+                    "projectId": "proj-inn",
+                    "parentConversationId": "",
+                    "createTime": "2026-12-26T16:59:00Z",  # 2026-12-26 23:59 +07:00
+                    "updateTime": "2026-12-27T05:00:00Z",
+                    "archived": False,
+                },
+                "eeeeeeee-5555-5555-5555-555555555555": {
+                    "title": "Archived in API",
+                    "projectId": "proj-inn",
+                    "parentConversationId": "",
+                    "createTime": "2026-12-27T06:00:00Z",
+                    "updateTime": "2026-12-27T06:00:00Z",
+                    "archived": True,
+                },
+                "ffffffff-6666-6666-6666-666666666666": {
+                    "title": "Child subagent",
+                    "projectId": "proj-inn",
+                    "parentConversationId": lobby_cid,
+                    "createTime": "2026-12-27T07:00:00Z",
+                    "updateTime": "2026-12-27T07:00:00Z",
+                    "archived": False,
+                },
+                "99999999-7777-7777-7777-777777777777": {
+                    "title": "Other project chat today",
+                    "projectId": "proj-etax",
+                    "parentConversationId": "",
+                    "createTime": "2026-12-27T08:00:00Z",
+                    "updateTime": "2026-12-27T08:30:00Z",
+                    "archived": False,
+                },
+            }
+
+            result = maid_mod.find_new_unchecked_conversations(
+                conv_map,
+                known,
+                proj_names,
+                latest_date,
+                now,
+                current_conv_id="99999999-7777-7777-7777-777777777777",
+                local_tz=bkk,
+            )
+            self.assertEqual(
+                [item["conversation_id"] for item in result],
+                [
+                    "99999999-7777-7777-7777-777777777777",
+                    "cccccccc-3333-3333-3333-333333333333",
+                ],
+            )
+            self.assertTrue(result[0]["is_current"])
+            self.assertEqual(result[0]["project"], "etax2")
+            self.assertEqual(result[1]["project"], "inn")
+            self.assertEqual(result[1]["create_date"], "2026-12-27")
+
+            filtered = maid_mod.find_new_unchecked_conversations(
+                conv_map,
+                known,
+                proj_names,
+                latest_date,
+                now,
+                project_filter="inn",
+                local_tz=bkk,
+            )
+            self.assertEqual(
+                [item["conversation_id"] for item in filtered],
+                ["cccccccc-3333-3333-3333-333333333333"],
+            )
+
+    def test_collect_known_registry_reports_os_errors(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            inn_dir = root / "inn"
+            rooms_dir = inn_dir / "rooms"
+            rooms_dir.mkdir(parents=True)
+            (rooms_dir / "R001.md").write_text("---\nid: R001\n---\n", encoding="utf-8")
+            archive_path = inn_dir / "ARCHIVE.md"
+            archive_path.write_text("# inn Archive\n", encoding="utf-8")
+
+            with mock.patch.object(
+                maid_mod.os, "listdir", side_effect=PermissionError("denied")
+            ), mock.patch.object(
+                Path, "read_text", side_effect=PermissionError("archive denied")
+            ):
+                _, _, _, warnings = maid_mod.collect_known_registry([], archive_path, rooms_dir)
+
+            self.assertEqual(len(warnings), 2)
+            self.assertTrue(any("rooms directory" in w for w in warnings))
+            self.assertTrue(any("archive file" in w for w in warnings))
+
+    def test_maid_new_since_checkin_end_to_end_ignores_room_filter_for_baseline(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            inn_dir = root / "inn"
+            brain_dir = root / "brain"
+            r1_cid = "11111111-aaaa-aaaa-aaaa-111111111111"
+            r2_cid = "22222222-bbbb-bbbb-bbbb-222222222222"
+            stray_cid = "33333333-cccc-cccc-cccc-333333333333"
+            for cid, title in ((r1_cid, "Room 1"), (r2_cid, "Room 2")):
+                subprocess.run(
+                    [
+                        sys.executable, str(CHECKIN_SCRIPT),
+                        "--inn-dir", str(inn_dir),
+                        "--brain-dir", str(brain_dir),
+                        "--conversation-id", cid,
+                        "--project", "inn",
+                        "--kind", "idea",
+                        "--title", title,
+                    ],
+                    capture_output=True,
+                    text=True,
+                    check=True,
+                )
+
+            today = datetime.now().astimezone().strftime("%Y-%m-%d")
+            fake_payload = {
+                "conversations": [
+                    {
+                        "id": r1_cid,
+                        "metadata": {"projectId": "p1", "createTime": f"{today}T12:00:00Z"},
+                        "state": {"updateTime": f"{today}T12:00:00Z"},
+                        "annotations": {"title": "Room 1", "archived": False},
+                    },
+                    {
+                        "id": r2_cid,
+                        "metadata": {"projectId": "p1", "createTime": f"{today}T13:00:00Z"},
+                        "state": {"updateTime": f"{today}T13:00:00Z"},
+                        "annotations": {"title": "Room 2", "archived": False},
+                    },
+                    {
+                        "id": stray_cid,
+                        "metadata": {"projectId": "p1", "createTime": f"{today}T14:00:00Z"},
+                        "state": {"updateTime": f"{today}T14:30:00Z"},
+                        "annotations": {"title": "Forgotten chat", "archived": False},
+                    },
+                ]
+            }
+            env = {
+                "ANTIGRAVITY_LS_ADDRESS": "127.0.0.1:9999",
+                "ANTIGRAVITY_CSRF_TOKEN": "tok",
+                "ANTIGRAVITY_CONVERSATION_ID": "",
+            }
+            with mock.patch.dict(os.environ, env, clear=False), mock.patch.object(
+                maid_mod.urllib.request, "urlopen", return_value=_FakeResp(fake_payload)
+            ), mock.patch.object(
+                sys,
+                "argv",
+                [
+                    "maid.py",
+                    "--inn-dir", str(inn_dir),
+                    "--brain-dir", str(brain_dir),
+                    "--room", "001",
+                    "--new-since-checkin",
+                ],
+            ):
+                from io import StringIO
+                buf = StringIO()
+                with mock.patch.object(sys, "stdout", buf):
+                    rc = maid_mod.main()
+            self.assertEqual(rc, 0)
+            report = json.loads(buf.getvalue())
+            self.assertEqual(report["active_count"], 1)
+            self.assertEqual(report["latest_checkin_date"], today)
+            self.assertEqual(report["unchecked_count"], 1)
+            self.assertEqual(report["unchecked_conversations"][0]["conversation_id"], stray_cid)
 
 
 if __name__ == "__main__":
