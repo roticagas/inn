@@ -2,15 +2,16 @@
 name: inn-checkout
 description: >-
   Close and archive a checked-in inn room using scripts/checkout.py to record
-  its final outcome, remove it from ~/.inn/LOBBY.md, and append it to
-  ~/.inn/ARCHIVE.md (or $INN_DIR). Use only when the user invokes /inn-checkout
-  or explicitly confirms checking out a specific room.
+  its final outcome, remove it from ~/.inn/LOBBY.md, append it to
+  ~/.inn/ARCHIVE.md (or $INN_DIR), and archive the Antigravity conversation by
+  default. Use only when the user invokes /inn-checkout or explicitly confirms
+  checking out a specific room.
 disable-model-invocation: true
 ---
 
 # inn-checkout
 
-Close an active room in the global `inn` registry (`~/.inn/`, overrideable via `$INN_DIR`) and move it from `LOBBY.md` to `ARCHIVE.md`.
+Close an active room in the global `inn` registry (`~/.inn/`, overrideable via `$INN_DIR`), move it from `LOBBY.md` to `ARCHIVE.md`, and archive the linked Antigravity conversation by default (keeping its transcript intact; pass `--no-archive-conversation` to leave the chat unarchived).
 
 ## Rules
 
@@ -40,11 +41,13 @@ Close an active room in the global `inn` registry (`~/.inn/`, overrideable via `
      --outcome '<1-2 line outcome>'
    ```
 
-   *(Omit `--room` and pass `--conversation-id '<conversation_id>'` when checking out the current conversation by ID. Use single quotes and escape any literal `'` as `'\''`. Optional flags: `--inn-dir '<path>'`, `--dry-run`, `--pretty`.)*
+   *(Omit `--room` and pass `--conversation-id '<conversation_id>'` when checking out the current conversation by ID. Use single quotes and escape any literal `'` as `'\''`. Optional flags: `--no-archive-conversation`, `--inn-dir '<path>'`, `--dry-run`, `--pretty`.)*
 
-   If the sandbox blocks writing to `~/.inn/`, retry that single command outside the sandbox.
+   If the sandbox blocks writing to `~/.inn/`, retry that single `checkout.py` command outside the sandbox.
+
+   If `status: "checked_out"` succeeds **but** `conversation_archive_status: "failed"` (for example, because the sandbox blocked `ANTIGRAVITY_LS_ADDRESS`), do **not** re-run `checkout.py` (it will return `not_found`). Either call `ConversationService/UpdateConversation` directly outside the sandbox with the returned `conversation_id` (`{"conversationId": "<id>", "annotations": {"archived": true}}`) or report the warning to the user.
 
 4. Handle the JSON response and confirm to the user:
-   - `status: "checked_out"`: report the `<ID>`, recorded `outcome`, clickable `[<ID>.md](file://<room_file>)` and `[ARCHIVE.md](file://<archive_file>)` links, and any `warnings`.
+   - `status: "checked_out"`: report the `<ID>`, recorded `outcome`, clickable `[<ID>.md](file://<room_file>)` and `[ARCHIVE.md](file://<archive_file>)` links, whether the Antigravity conversation was archived (`conversation_archived` / `conversation_archive_status`), and any `warnings`.
    - `status: "not_found"`: tell the user no active room matched and suggest `/inn-lobby`.
    - `status: "error"`: report the error clearly.

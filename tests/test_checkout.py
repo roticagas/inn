@@ -1,10 +1,14 @@
 from __future__ import annotations
 
+import io
 import json
+import os
 import subprocess
 import sys
 import tempfile
 import unittest
+import urllib.error
+from contextlib import redirect_stdout
 from pathlib import Path
 from unittest import mock
 
@@ -18,14 +22,42 @@ CHECKIN_SCRIPT = SCRIPTS_DIR / "checkin.py"
 CHECKOUT_SCRIPT = SCRIPTS_DIR / "checkout.py"
 
 
-def run_script(script: Path, *args: str) -> tuple[int, dict]:
+def run_script(
+    script: Path,
+    *args: str,
+    env_override: dict[str, str | None] | None = None,
+) -> tuple[int, dict]:
+    env = os.environ.copy()
+    env.pop("ANTIGRAVITY_LS_ADDRESS", None)
+    env.pop("ANTIGRAVITY_CSRF_TOKEN", None)
+    if env_override:
+        for key, value in env_override.items():
+            if value is None:
+                env.pop(key, None)
+            else:
+                env[key] = value
     proc = subprocess.run(
         [sys.executable, str(script), *args],
         capture_output=True,
         text=True,
+        env=env,
         check=False,
     )
     return proc.returncode, json.loads(proc.stdout)
+
+
+class _FakeResp:
+    def __init__(self, body: str = "{}") -> None:
+        self._data = body.encode("utf-8")
+
+    def read(self) -> bytes:
+        return self._data
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_args):
+        return False
 
 
 class TestCheckout(unittest.TestCase):
@@ -54,10 +86,14 @@ class TestCheckout(unittest.TestCase):
                 "--inn-dir", str(inn_dir),
                 "--room", "ห้อง 001",
                 "--outcome", "Adopted option A",
+                "--no-archive-conversation",
             )
             self.assertEqual(code, 0)
             self.assertEqual(res["status"], "checked_out")
             self.assertEqual(res["id"], "R001")
+            self.assertFalse(res["conversation_archived"])
+            self.assertEqual(res["conversation_archive_status"], "skipped_flag")
+            self.assertEqual(res["warnings"], [])
 
             lobby_text = (inn_dir / "LOBBY.md").read_text(encoding="utf-8")
             self.assertNotIn("R001", lobby_text)
@@ -119,10 +155,188 @@ class TestCheckout(unittest.TestCase):
                 "--inn-dir", str(inn_dir),
                 "--conversation-id", "cccccccc-3333-3333-3333-333333333333",
                 "--outcome", "Closed without note",
+                "--no-archive-conversation",
             )
             self.assertEqual(code, 0)
             self.assertEqual(res["status"], "checked_out")
             self.assertEqual(len(res["warnings"]), 1)
+
+    def test_checkout_auto_archives_conversation_by_default(self) -> None:
+        captured: list[object] = []
+
+        def fake_urlopen(req, timeout=5):
+            captured.append(req)
+            return _FakeResp("{}")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            inn_dir = Path(tmp) / "inn"
+            conv_id = "dddddddd-4444-4444-4444-444444444444"
+            run_script(
+                CHECKIN_SCRIPT,
+                "--inn-dir", str(inn_dir),
+                "--conversation-id", conv_id,
+                "--project", "p4",
+                "--kind", "design",
+                "--title", "Auto archive test",
+            )
+
+            env = {
+                "ANTIGRAVITY_LS_ADDRESS": "127.0.0.1:9999",
+                "ANTIGRAVITY_CSRF_TOKEN": "tok-123",
+            }
+            with mock.patch.dict(os.environ, env, clear=False), mock.patch.object(
+                checkout_mod.urllib.request, "urlopen", side_effect=fake_urlopen
+            ):
+                # dry-run must not call UpdateConversation.
+                buf_dry = io.StringIO()
+                with mock.patch.object(
+                    sys,
+                    "argv",
+                    [
+                        "checkout.py",
+                        "--inn-dir", str(inn_dir),
+                        "--room", "R001",
+                        "--outcome", "Done",
+                        "--dry-run",
+                    ],
+                ), redirect_stdout(buf_dry):
+                    code_dry = checkout_mod.main()
+                res_dry = json.loads(buf_dry.getvalue())
+                self.assertEqual(code_dry, 0)
+                self.assertEqual(res_dry["status"], "dry_run")
+                self.assertFalse(res_dry["conversation_archived"])
+                self.assertEqual(res_dry["conversation_archive_status"], "skipped_dry_run")
+                self.assertEqual(captured, [])
+
+                buf = io.StringIO()
+                with mock.patch.object(
+                    sys,
+                    "argv",
+                    [
+                        "checkout.py",
+                        "--inn-dir", str(inn_dir),
+                        "--room", "R001",
+                        "--outcome", "Shipped",
+                    ],
+                ), redirect_stdout(buf):
+                    code = checkout_mod.main()
+                res = json.loads(buf.getvalue())
+
+            self.assertEqual(code, 0)
+            self.assertEqual(res["status"], "checked_out")
+            self.assertTrue(res["conversation_archived"])
+            self.assertEqual(res["conversation_archive_status"], "archived")
+            self.assertEqual(res["warnings"], [])
+            self.assertEqual(len(captured), 1)
+            req = captured[0]
+            self.assertEqual(
+                req.full_url,
+                "http://127.0.0.1:9999/product.v1.ConversationService/UpdateConversation",
+            )
+            self.assertEqual(req.get_method(), "POST")
+            self.assertEqual(req.get_header("Content-type"), "application/json")
+            self.assertEqual(req.get_header("Connect-protocol-version"), "1")
+            self.assertEqual(req.get_header("X-antigravity-csrf-token"), "tok-123")
+            self.assertEqual(
+                json.loads(req.data.decode("utf-8")),
+                {"conversationId": conv_id, "annotations": {"archived": True}},
+            )
+
+    def test_checkout_archive_failure_warns_without_rollback(self) -> None:
+        http_err = urllib.error.HTTPError(
+            url="http://127.0.0.1:9999/product.v1.ConversationService/UpdateConversation",
+            code=500,
+            msg="Internal Server Error",
+            hdrs=None,
+            fp=None,
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            inn_dir = Path(tmp) / "inn"
+            conv_id = "eeeeeeee-5555-5555-5555-555555555555"
+            run_script(
+                CHECKIN_SCRIPT,
+                "--inn-dir", str(inn_dir),
+                "--conversation-id", conv_id,
+                "--project", "p5",
+                "--kind", "idea",
+                "--title", "Warn on archive fail",
+            )
+
+            env = {
+                "ANTIGRAVITY_LS_ADDRESS": "127.0.0.1:9999",
+                "ANTIGRAVITY_CSRF_TOKEN": "tok-500",
+            }
+            buf = io.StringIO()
+            with mock.patch.dict(os.environ, env, clear=False), mock.patch.object(
+                checkout_mod.urllib.request, "urlopen", side_effect=http_err
+            ), mock.patch.object(
+                sys,
+                "argv",
+                [
+                    "checkout.py",
+                    "--inn-dir", str(inn_dir),
+                    "--room", "R001",
+                    "--outcome", "Closed anyway",
+                ],
+            ), redirect_stdout(buf):
+                code = checkout_mod.main()
+            res = json.loads(buf.getvalue())
+
+            self.assertEqual(code, 0)
+            self.assertEqual(res["status"], "checked_out")
+            self.assertFalse(res["conversation_archived"])
+            self.assertEqual(res["conversation_archive_status"], "failed")
+            self.assertEqual(len(res["warnings"]), 1)
+            self.assertIn("Failed to archive conversation", res["warnings"][0])
+            self.assertIn("500", res["warnings"][0])
+            self.assertNotIn("R001", (inn_dir / "LOBBY.md").read_text(encoding="utf-8"))
+            self.assertIn("R001", (inn_dir / "ARCHIVE.md").read_text(encoding="utf-8"))
+
+    def test_checkout_archive_env_missing_warns_without_rollback(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            inn_dir = Path(tmp) / "inn"
+            conv_id = "ffffffff-6666-6666-6666-666666666666"
+            run_script(
+                CHECKIN_SCRIPT,
+                "--inn-dir", str(inn_dir),
+                "--conversation-id", conv_id,
+                "--project", "p6",
+                "--kind", "idea",
+                "--title", "No LS env",
+            )
+
+            code, res = run_script(
+                CHECKOUT_SCRIPT,
+                "--inn-dir", str(inn_dir),
+                "--room", "R001",
+                "--outcome", "Done offline",
+            )
+            self.assertEqual(code, 0)
+            self.assertEqual(res["status"], "checked_out")
+            self.assertFalse(res["conversation_archived"])
+            self.assertEqual(res["conversation_archive_status"], "failed")
+            self.assertEqual(len(res["warnings"]), 1)
+            self.assertIn("ANTIGRAVITY_LS_ADDRESS", res["warnings"][0])
+
+    def test_archive_conversation_validation(self) -> None:
+        cases = [
+            ("", "tok", "not set"),
+            ("127.0.0.1:9999", "", "not set"),
+            ("http://127.0.0.1:9999", "tok", "Invalid ANTIGRAVITY_LS_ADDRESS"),
+            ("example.com:9999", "tok", "non-loopback"),
+            ("127.0.0.1:badport", "tok", "Invalid ANTIGRAVITY_LS_ADDRESS port"),
+            ("127.0.0.1:9999/extra", "tok", "Invalid ANTIGRAVITY_LS_ADDRESS"),
+        ]
+        for addr, token, expected in cases:
+            with self.subTest(addr=addr, token=token), mock.patch.dict(
+                os.environ,
+                {"ANTIGRAVITY_LS_ADDRESS": addr, "ANTIGRAVITY_CSRF_TOKEN": token},
+                clear=False,
+            ):
+                ok, err = checkout_mod.archive_conversation("11111111-1111-1111-1111-111111111111")
+                self.assertFalse(ok)
+                self.assertIsNotNone(err)
+                self.assertIn(expected, err)
 
     def test_apply_checkout_rolls_back_on_lobby_write_failure(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

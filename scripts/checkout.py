@@ -6,6 +6,8 @@ Closes an active room in `$INN_DIR/LOBBY.md` (default: `~/.inn`) in one call:
 - Appends the closed row to `$INN_DIR/ARCHIVE.md`
 - Removes only the matching row from `$INN_DIR/LOBBY.md` (preserving all other lines)
 - Uses atomic temp-file replacement and restores modified files on partial failure
+- Archives the linked Antigravity conversation by default via local `ConversationService`
+  (disable with `--no-archive-conversation`); API failures emit warnings without rolling back
 """
 
 from __future__ import annotations
@@ -15,9 +17,12 @@ import json
 import os
 import sys
 import tempfile
+import urllib.error
+import urllib.request
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlparse
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 if str(SCRIPT_DIR) not in sys.path:
@@ -36,6 +41,8 @@ from inn_common import (
     row_matches_conv,
     update_room_checkout,
 )
+
+LOOPBACK_HOSTS = {"localhost", "127.0.0.1", "::1"}
 
 
 def main() -> int:
@@ -68,6 +75,11 @@ def main() -> int:
         "--dry-run",
         action="store_true",
         help="Print the planned checkout result without modifying any files.",
+    )
+    parser.add_argument(
+        "--no-archive-conversation",
+        action="store_true",
+        help="Skip archiving the Antigravity conversation after checkout.",
     )
     parser.add_argument("--pretty", action="store_true", help="Pretty-print JSON output.")
     args = parser.parse_args()
@@ -201,7 +213,10 @@ def main() -> int:
         )
 
     result_status = "dry_run" if args.dry_run else "checked_out"
-    if not args.dry_run:
+    conversation_archived = False
+    if args.dry_run:
+        conversation_archive_status = "skipped_dry_run"
+    else:
         commit_error = apply_checkout(
             room_path=room_path,
             lobby_path=lobby_path,
@@ -217,6 +232,25 @@ def main() -> int:
                 pretty=args.pretty,
             )
 
+        if args.no_archive_conversation:
+            conversation_archive_status = "skipped_flag"
+        elif not conv_id:
+            conversation_archive_status = "skipped_no_conversation_id"
+            warnings.append("Conversation ID missing; skipped archiving conversation.")
+        elif not CONV_ID_SAFE_RE.match(conv_id):
+            conversation_archive_status = "failed"
+            warnings.append(
+                f"Invalid conversation_id format; skipped archiving conversation: {conv_id}"
+            )
+        else:
+            archived, archive_err = archive_conversation(conv_id)
+            if archived:
+                conversation_archived = True
+                conversation_archive_status = "archived"
+            else:
+                conversation_archive_status = "failed"
+                warnings.append(f"Failed to archive conversation {conv_id}: {archive_err}")
+
     result: dict[str, Any] = {
         "status": result_status,
         "id": room_id,
@@ -230,6 +264,8 @@ def main() -> int:
         "archive_file": str(archive_path.resolve()),
         "conversation_id": conv_id,
         "conversation_link": f"conversation://{conv_id}" if conv_id else "",
+        "conversation_archived": conversation_archived,
+        "conversation_archive_status": conversation_archive_status,
         "warnings": warnings,
     }
     return emit_json(result, code=0, pretty=args.pretty)
@@ -330,6 +366,50 @@ def atomic_write_bytes(path: Path, data: bytes) -> None:
         except OSError:
             pass
         raise
+
+
+def archive_conversation(conv_id: str) -> tuple[bool, str | None]:
+    addr = os.environ.get("ANTIGRAVITY_LS_ADDRESS", "").strip()
+    token = os.environ.get("ANTIGRAVITY_CSRF_TOKEN", "").strip()
+    if not addr or not token:
+        return False, "ANTIGRAVITY_LS_ADDRESS or ANTIGRAVITY_CSRF_TOKEN not set"
+
+    if "://" in addr:
+        return False, f"Invalid ANTIGRAVITY_LS_ADDRESS (expected host:port): {addr}"
+    parsed = urlparse(f"http://{addr}")
+    try:
+        _ = parsed.port
+    except ValueError:
+        return False, f"Invalid ANTIGRAVITY_LS_ADDRESS port: {addr}"
+    if (parsed.hostname or "").lower() not in LOOPBACK_HOSTS:
+        return False, f"Refusing non-loopback ANTIGRAVITY_LS_ADDRESS host: {parsed.hostname or addr}"
+    if parsed.path not in ("", "/") or parsed.query or parsed.fragment:
+        return False, f"Invalid ANTIGRAVITY_LS_ADDRESS (expected host:port): {addr}"
+
+    url = f"http://{addr}/product.v1.ConversationService/UpdateConversation"
+    headers = {
+        "Content-Type": "application/json",
+        "Connect-Protocol-Version": "1",
+        "x-antigravity-csrf-token": token,
+    }
+    payload = {
+        "conversationId": conv_id,
+        "annotations": {"archived": True},
+    }
+    req = urllib.request.Request(
+        url,
+        data=json.dumps(payload).encode("utf-8"),
+        headers=headers,
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=5) as resp:
+            body = resp.read().decode("utf-8", errors="replace").strip()
+            if body:
+                json.loads(body)
+    except (urllib.error.URLError, TimeoutError, json.JSONDecodeError, OSError) as exc:
+        return False, f"ConversationService unavailable: {exc}"
+    return True, None
 
 
 def emit_json(payload: dict[str, Any], code: int = 0, pretty: bool = False) -> int:
