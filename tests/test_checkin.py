@@ -1,24 +1,63 @@
 from __future__ import annotations
 
+import io
 import json
+import os
 import subprocess
 import sys
 import tempfile
 import unittest
+import urllib.error
+from contextlib import redirect_stdout
 from pathlib import Path
+from unittest import mock
 
-CHECKIN_SCRIPT = Path(__file__).resolve().parent.parent / "scripts" / "checkin.py"
-CHECKOUT_SCRIPT = Path(__file__).resolve().parent.parent / "scripts" / "checkout.py"
+SCRIPTS_DIR = Path(__file__).resolve().parent.parent / "scripts"
+if str(SCRIPTS_DIR) not in sys.path:
+    sys.path.insert(0, str(SCRIPTS_DIR))
+
+import checkin as checkin_mod
+
+CHECKIN_SCRIPT = SCRIPTS_DIR / "checkin.py"
+CHECKOUT_SCRIPT = SCRIPTS_DIR / "checkout.py"
 
 
-def run_script(script: Path, *args: str) -> tuple[int, dict]:
+def run_script(
+    script: Path,
+    *args: str,
+    env_override: dict[str, str | None] | None = None,
+) -> tuple[int, dict]:
+    env = os.environ.copy()
+    env.pop("ANTIGRAVITY_LS_ADDRESS", None)
+    env.pop("ANTIGRAVITY_CSRF_TOKEN", None)
+    if env_override:
+        for key, value in env_override.items():
+            if value is None:
+                env.pop(key, None)
+            else:
+                env[key] = value
     proc = subprocess.run(
         [sys.executable, str(script), *args],
         capture_output=True,
         text=True,
+        env=env,
         check=False,
     )
     return proc.returncode, json.loads(proc.stdout)
+
+
+class _FakeResp:
+    def __init__(self, body: str = "{}") -> None:
+        self._data = body.encode("utf-8")
+
+    def read(self) -> bytes:
+        return self._data
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_args):
+        return False
 
 
 class TestCheckin(unittest.TestCase):
@@ -94,6 +133,195 @@ class TestCheckin(unittest.TestCase):
             )
             self.assertEqual(code, 2)
             self.assertEqual(res["status"], "error")
+
+    def test_checkin_prefixes_conversation_title_from_annotations_or_summary(self) -> None:
+        cases = [
+            (
+                "existing_annotation_title",
+                {"annotations": {"title": "Auth refactor"}, "state": {"summary": "Auto"}},
+                "Room title",
+                "[R001] Auth refactor",
+                "prefixed",
+                2,
+            ),
+            (
+                "fallback_to_summary",
+                {"annotations": {"title": ""}, "state": {"summary": "Auto summary"}},
+                "Room title",
+                "[R001] Auto summary",
+                "prefixed",
+                2,
+            ),
+            (
+                "fallback_to_cli_title",
+                {"annotations": {}, "state": {}},
+                "Room title",
+                "[R001] Room title",
+                "prefixed",
+                2,
+            ),
+            (
+                "replaces_old_room_prefix",
+                {"annotations": {"title": "[R009] Old topic"}, "state": {}},
+                "Room title",
+                "[R001] Old topic",
+                "prefixed",
+                2,
+            ),
+            (
+                "already_prefixed_skips_update",
+                {"annotations": {"title": "[R001] Already tagged"}, "state": {}},
+                "Room title",
+                "[R001] Already tagged",
+                "already_prefixed",
+                1,
+            ),
+        ]
+        for name, get_resp, cli_title, expected_title, expected_status, expected_calls in cases:
+            with self.subTest(name=name), tempfile.TemporaryDirectory() as tmp:
+                inn_dir = Path(tmp) / "inn"
+                conv_id = "22222222-2222-2222-2222-222222222222"
+                requests_seen: list[tuple[str, dict]] = []
+
+                def fake_urlopen(req, timeout=5):
+                    body = json.loads(req.data.decode("utf-8"))
+                    requests_seen.append((req.full_url, body))
+                    if req.full_url.endswith("/GetConversation"):
+                        return _FakeResp(json.dumps(get_resp))
+                    return _FakeResp("{}")
+
+                stdout = io.StringIO()
+                argv = [
+                    "checkin.py",
+                    "--inn-dir", str(inn_dir),
+                    "--conversation-id", conv_id,
+                    "--project", "inn",
+                    "--kind", "design",
+                    "--title", cli_title,
+                ]
+                with mock.patch.dict(
+                    os.environ,
+                    {
+                        "ANTIGRAVITY_LS_ADDRESS": "127.0.0.1:43210",
+                        "ANTIGRAVITY_CSRF_TOKEN": "tok-123",
+                    },
+                    clear=False,
+                ), mock.patch.object(sys, "argv", argv), mock.patch(
+                    "urllib.request.urlopen", side_effect=fake_urlopen
+                ), redirect_stdout(stdout):
+                    code = checkin_mod.main()
+
+                res = json.loads(stdout.getvalue())
+                self.assertEqual(code, 0)
+                self.assertEqual(res["status"], "checked_in")
+                self.assertTrue(res["conversation_title_prefixed"])
+                self.assertEqual(res["conversation_title_status"], expected_status)
+                self.assertEqual(res["conversation_title"], expected_title)
+                self.assertEqual(res["warnings"], [])
+                self.assertEqual(len(requests_seen), expected_calls)
+                self.assertTrue(requests_seen[0][0].endswith("/GetConversation"))
+                if expected_calls == 2:
+                    self.assertTrue(requests_seen[1][0].endswith("/UpdateConversation"))
+                    self.assertEqual(
+                        requests_seen[1][1],
+                        {
+                            "conversationId": conv_id,
+                            "annotations": {"title": expected_title},
+                        },
+                    )
+
+    def test_checkin_no_prefix_flag_and_dry_run_skip_api(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            inn_dir = Path(tmp) / "inn"
+            conv_id = "33333333-3333-3333-3333-333333333333"
+
+            code, dry = run_script(
+                CHECKIN_SCRIPT,
+                "--inn-dir", str(inn_dir),
+                "--conversation-id", conv_id,
+                "--title", "Dry run room",
+                "--dry-run",
+            )
+            self.assertEqual(code, 0)
+            self.assertEqual(dry["status"], "dry_run")
+            self.assertFalse(dry["conversation_title_prefixed"])
+            self.assertEqual(dry["conversation_title_status"], "skipped_dry_run")
+            self.assertEqual(dry["warnings"], [])
+
+            code, skipped = run_script(
+                CHECKIN_SCRIPT,
+                "--inn-dir", str(inn_dir),
+                "--conversation-id", conv_id,
+                "--title", "No prefix room",
+                "--no-prefix-title",
+            )
+            self.assertEqual(code, 0)
+            self.assertEqual(skipped["status"], "checked_in")
+            self.assertFalse(skipped["conversation_title_prefixed"])
+            self.assertEqual(skipped["conversation_title_status"], "skipped_flag")
+            self.assertEqual(skipped["warnings"], [])
+
+    def test_checkin_prefix_api_failure_warns_without_rollback(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            inn_dir = Path(tmp) / "inn"
+            conv_id = "44444444-4444-4444-4444-444444444444"
+
+            stdout = io.StringIO()
+            argv = [
+                "checkin.py",
+                "--inn-dir", str(inn_dir),
+                "--conversation-id", conv_id,
+                "--title", "Offline room",
+            ]
+            with mock.patch.dict(
+                os.environ,
+                {
+                    "ANTIGRAVITY_LS_ADDRESS": "127.0.0.1:43210",
+                    "ANTIGRAVITY_CSRF_TOKEN": "tok-123",
+                },
+                clear=False,
+            ), mock.patch.object(sys, "argv", argv), mock.patch(
+                "urllib.request.urlopen",
+                side_effect=urllib.error.URLError("connection refused"),
+            ), redirect_stdout(stdout):
+                code = checkin_mod.main()
+
+            res = json.loads(stdout.getvalue())
+            self.assertEqual(code, 0)
+            self.assertEqual(res["status"], "checked_in")
+            self.assertFalse(res["conversation_title_prefixed"])
+            self.assertEqual(res["conversation_title_status"], "failed")
+            self.assertEqual(res["conversation_title"], "")
+            self.assertEqual(len(res["warnings"]), 1)
+            self.assertIn("Failed to prefix conversation title", res["warnings"][0])
+            self.assertTrue((inn_dir / "rooms" / "R001.md").is_file())
+            self.assertIn("R001", (inn_dir / "LOBBY.md").read_text(encoding="utf-8"))
+
+    def test_prefix_conversation_title_validation(self) -> None:
+        cases = [
+            ("", "tok", "not set"),
+            ("127.0.0.1:9999", "", "not set"),
+            ("http://127.0.0.1:9999", "tok", "Invalid ANTIGRAVITY_LS_ADDRESS"),
+            ("example.com:9999", "tok", "non-loopback"),
+            ("127.0.0.1:badport", "tok", "Invalid ANTIGRAVITY_LS_ADDRESS port"),
+            ("127.0.0.1:9999/extra", "tok", "Invalid ANTIGRAVITY_LS_ADDRESS"),
+        ]
+        for addr, token, expected in cases:
+            with self.subTest(addr=addr, token=token), mock.patch.dict(
+                os.environ,
+                {"ANTIGRAVITY_LS_ADDRESS": addr, "ANTIGRAVITY_CSRF_TOKEN": token},
+                clear=False,
+            ):
+                ok, status, title, err = checkin_mod.prefix_conversation_title(
+                    "11111111-1111-1111-1111-111111111111",
+                    "R001",
+                    "Fallback",
+                )
+                self.assertFalse(ok)
+                self.assertEqual(status, "failed")
+                self.assertEqual(title, "")
+                self.assertIsNotNone(err)
+                self.assertIn(expected, err)
 
 
 if __name__ == "__main__":

@@ -13,6 +13,7 @@ from inn_common import (
     CONV_LINK_RE,
     MD_FILE_LINK_RE,
     days_ago,
+    format_prefixed_title,
     is_artifact_md,
     normalize_room_id,
     parse_frontmatter,
@@ -123,6 +124,32 @@ class TestInnCommon(unittest.TestCase):
         self.assertIn(
             "| R002 | p2 | design | Second  | waiting: x | - | 2026-12-21 | [open](conversation://bbb) |\n",
             out,
+        )
+
+    def test_format_prefixed_title(self) -> None:
+        self.assertEqual(
+            format_prefixed_title("R001", "Auth refactor", "Fallback"),
+            "[R001] Auth refactor",
+        )
+        self.assertEqual(
+            format_prefixed_title("R002", "[R001] Auth refactor", "Fallback"),
+            "[R002] Auth refactor",
+        )
+        self.assertEqual(
+            format_prefixed_title("R003", "[r001] [R002] Auth refactor", "Fallback"),
+            "[R003] Auth refactor",
+        )
+        self.assertEqual(
+            format_prefixed_title("R004", "", "Fallback title"),
+            "[R004] Fallback title",
+        )
+        self.assertEqual(
+            format_prefixed_title("R005", "[R001]", "Fallback title"),
+            "[R005] Fallback title",
+        )
+        self.assertEqual(
+            format_prefixed_title("R006", "", ""),
+            "[R006]",
         )
 
 

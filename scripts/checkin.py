@@ -6,6 +6,8 @@ Creates `$INN_DIR/rooms/R###.md` (default: `~/.inn`) and appends a row to
 - No duplicate active rooms for the same `conversation_id`
 - Never reusing `R###` IDs across `LOBBY.md`, `ARCHIVE.md`, and `rooms/`
 - Automatic artifact discovery (`.md` files only, skipping dotfiles/metadata/resolved)
+- Prefixes the Antigravity conversation title with `[R###]` via local `ConversationService`
+  (disable with `--no-prefix-title`; API failures warn without rolling back)
 - Compact JSON output to stdout so `/inn-checkin` completes in one tool round-trip
 """
 
@@ -15,9 +17,12 @@ import argparse
 import json
 import os
 import sys
+import urllib.error
+import urllib.request
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlparse
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 if str(SCRIPT_DIR) not in sys.path:
@@ -33,6 +38,7 @@ from inn_common import (
     build_lobby_row,
     collapse_line,
     extract_room_num,
+    format_prefixed_title,
     is_artifact_md,
     normalize_room_id,
     parse_md_table as parse_md_table_text,
@@ -41,6 +47,8 @@ from inn_common import (
     sanitize_cell,
     yaml_scalar,
 )
+
+LOOPBACK_HOSTS = {"localhost", "127.0.0.1", "::1"}
 
 
 def parse_md_table(path: Path) -> tuple[list[dict[str, str]], list[str]]:
@@ -321,6 +329,9 @@ def build_result(
     artifacts: list[dict[str, str]],
     artifacts_cell: str,
     previous_rooms: list[dict[str, str]],
+    conversation_title_prefixed: bool,
+    conversation_title_status: str,
+    conversation_title: str,
     warnings: list[str],
 ) -> dict[str, Any]:
     return {
@@ -341,8 +352,86 @@ def build_result(
         "artifacts": [a["name"] for a in artifacts],
         "artifacts_cell": artifacts_cell,
         "previous_rooms": previous_rooms,
+        "conversation_title_prefixed": conversation_title_prefixed,
+        "conversation_title_status": conversation_title_status,
+        "conversation_title": conversation_title,
         "warnings": warnings,
     }
+
+
+def _conversation_service_post(
+    method: str,
+    payload: dict[str, Any],
+) -> tuple[dict[str, Any] | None, str | None]:
+    addr = os.environ.get("ANTIGRAVITY_LS_ADDRESS", "").strip()
+    token = os.environ.get("ANTIGRAVITY_CSRF_TOKEN", "").strip()
+    if not addr or not token:
+        return None, "ANTIGRAVITY_LS_ADDRESS or ANTIGRAVITY_CSRF_TOKEN not set"
+
+    if "://" in addr:
+        return None, f"Invalid ANTIGRAVITY_LS_ADDRESS (expected host:port): {addr}"
+    parsed = urlparse(f"http://{addr}")
+    try:
+        _ = parsed.port
+    except ValueError:
+        return None, f"Invalid ANTIGRAVITY_LS_ADDRESS port: {addr}"
+    if (parsed.hostname or "").lower() not in LOOPBACK_HOSTS:
+        return None, f"Refusing non-loopback ANTIGRAVITY_LS_ADDRESS host: {parsed.hostname or addr}"
+    if parsed.path not in ("", "/") or parsed.query or parsed.fragment:
+        return None, f"Invalid ANTIGRAVITY_LS_ADDRESS (expected host:port): {addr}"
+
+    url = f"http://{addr}/product.v1.ConversationService/{method}"
+    headers = {
+        "Content-Type": "application/json",
+        "Connect-Protocol-Version": "1",
+        "x-antigravity-csrf-token": token,
+    }
+    req = urllib.request.Request(
+        url,
+        data=json.dumps(payload).encode("utf-8"),
+        headers=headers,
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=5) as resp:
+            body = resp.read().decode("utf-8", errors="replace").strip()
+            data = json.loads(body) if body else {}
+            if not isinstance(data, dict):
+                return None, f"ConversationService {method} returned non-object JSON"
+            return data, None
+    except (urllib.error.URLError, TimeoutError, json.JSONDecodeError, OSError) as exc:
+        return None, f"ConversationService unavailable: {exc}"
+
+
+def prefix_conversation_title(
+    conv_id: str,
+    room_id: str,
+    fallback_title: str,
+) -> tuple[bool, str, str, str | None]:
+    data, err = _conversation_service_post("GetConversation", {"conversationId": conv_id})
+    if err is not None or data is None:
+        return False, "failed", "", err or "ConversationService unavailable"
+
+    conv = data.get("conversation") if isinstance(data.get("conversation"), dict) else data
+    ann = conv.get("annotations") if isinstance(conv.get("annotations"), dict) else {}
+    st = conv.get("state") if isinstance(conv.get("state"), dict) else {}
+    current_title = collapse_line(ann.get("title") or "") if isinstance(ann.get("title"), str) else ""
+    current_summary = collapse_line(st.get("summary") or "") if isinstance(st.get("summary"), str) else ""
+
+    desired_title = format_prefixed_title(room_id, current_title or current_summary, fallback_title)
+    if current_title == desired_title:
+        return True, "already_prefixed", desired_title, None
+
+    _, update_err = _conversation_service_post(
+        "UpdateConversation",
+        {
+            "conversationId": conv_id,
+            "annotations": {"title": desired_title},
+        },
+    )
+    if update_err is not None:
+        return False, "failed", "", update_err
+    return True, "prefixed", desired_title, None
 
 
 def emit_error(message: str, code: int = 2) -> int:
@@ -430,6 +519,11 @@ def main() -> int:
         action="store_true",
         help="Print the planned result without writing any files.",
     )
+    parser.add_argument(
+        "--no-prefix-title",
+        action="store_true",
+        help="Skip prefixing the Antigravity conversation title with [R###].",
+    )
     parser.add_argument("--pretty", action="store_true", help="Pretty-print JSON output.")
     args = parser.parse_args()
 
@@ -516,6 +610,9 @@ def main() -> int:
             artifacts=artifacts,
             artifacts_cell=artifacts_cell,
             previous_rooms=previous_rooms,
+            conversation_title_prefixed=False,
+            conversation_title_status="skipped_dry_run",
+            conversation_title="",
             warnings=warnings,
         )
         print(json.dumps(result, ensure_ascii=False, indent=2 if args.pretty else None))
@@ -583,6 +680,22 @@ def main() -> int:
             pass
         return emit_error(f"Cannot append to {lobby_path}: {exc}", code=1)
 
+    conversation_title_prefixed = False
+    conversation_title = ""
+    if args.no_prefix_title:
+        conversation_title_status = "skipped_flag"
+    else:
+        prefixed, title_status, new_title, title_err = prefix_conversation_title(
+            conv_id,
+            room_id,
+            title,
+        )
+        conversation_title_prefixed = prefixed
+        conversation_title_status = title_status
+        conversation_title = new_title
+        if title_err:
+            warnings.append(f"Failed to prefix conversation title for {conv_id}: {title_err}")
+
     result = build_result(
         status="checked_in",
         room_id=room_id,
@@ -599,6 +712,9 @@ def main() -> int:
         artifacts=artifacts,
         artifacts_cell=artifacts_cell,
         previous_rooms=previous_rooms,
+        conversation_title_prefixed=conversation_title_prefixed,
+        conversation_title_status=conversation_title_status,
+        conversation_title=conversation_title,
         warnings=warnings,
     )
     print(json.dumps(result, ensure_ascii=False, indent=2 if args.pretty else None))

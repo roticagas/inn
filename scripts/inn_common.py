@@ -12,6 +12,7 @@ from datetime import date, datetime, timezone, tzinfo
 
 ROOM_ID_RE = re.compile(r"^(?:R|r|ห้อง\s*)?(\d+)$")
 ROOM_FILE_RE = re.compile(r"^[Rr](\d+)\.md$")
+ROOM_TITLE_PREFIX_RE = re.compile(r"^(?:\[R\d+\]\s*)+", re.IGNORECASE)
 MD_LINK_LABEL_RE = re.compile(r"^\[([^\]]+)\]\([^)]+\)$")
 CONV_ID_SAFE_RE = re.compile(r"^[0-9a-fA-F-]+$")
 CONV_LINK_RE = re.compile(r"conversation://([0-9a-fA-F-]+)", re.IGNORECASE)
@@ -122,6 +123,17 @@ def sanitize_cell(text: str) -> str:
 
 def collapse_line(text: str) -> str:
     return " ".join(text.split())
+
+
+def format_prefixed_title(room_id: str, existing_title: str, fallback_title: str) -> str:
+    norm_id = normalize_room_id(room_id) or room_id.strip().upper()
+    cleaned_existing = collapse_line(existing_title)
+    base = ROOM_TITLE_PREFIX_RE.sub("", cleaned_existing).strip()
+    if not base:
+        base = ROOM_TITLE_PREFIX_RE.sub("", collapse_line(fallback_title)).strip()
+    if not base:
+        return f"[{norm_id}]"
+    return f"[{norm_id}] {base}"
 
 
 def yaml_scalar(value: str) -> str:
