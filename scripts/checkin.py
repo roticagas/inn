@@ -7,7 +7,8 @@ Creates `$INN_DIR/rooms/R###.md` (default: `~/.inn`) and appends a row to
 - Never reusing `R###` IDs across `LOBBY.md`, `ARCHIVE.md`, and `rooms/`
 - Automatic artifact discovery (`.md` files only, skipping dotfiles/metadata/resolved)
 - Prefixes the Antigravity conversation title with `[R###]` via local `ConversationService`
-  (disable with `--no-prefix-title`; API failures warn without rolling back)
+  (disable with `--no-prefix-title`; retry prefixing an existing active room with `--prefix-only`;
+  API failures warn without rolling back)
 - Compact JSON output to stdout so `/inn-checkin` completes in one tool round-trip
 """
 
@@ -524,8 +525,18 @@ def main() -> int:
         action="store_true",
         help="Skip prefixing the Antigravity conversation title with [R###].",
     )
+    parser.add_argument(
+        "--prefix-only",
+        action="store_true",
+        help="Prefix the Antigravity conversation title for an already checked-in room in LOBBY.md without modifying inn files.",
+    )
     parser.add_argument("--pretty", action="store_true", help="Pretty-print JSON output.")
     args = parser.parse_args()
+
+    if args.prefix_only and args.no_prefix_title:
+        return emit_error("Cannot combine --prefix-only with --no-prefix-title.")
+    if args.prefix_only and args.dry_run:
+        return emit_error("Cannot combine --prefix-only with --dry-run.")
 
     conv_id = args.conversation_id.strip()
     if not conv_id:
@@ -543,6 +554,47 @@ def main() -> int:
     if lobby_warnings:
         return emit_error("; ".join(lobby_warnings), code=1)
     existing = find_existing_lobby_row(lobby_rows, conv_id)
+    if args.prefix_only:
+        if existing is None:
+            result = {
+                "status": "not_found",
+                "conversation_id": conv_id,
+                "lobby_file": str(lobby_path.resolve()),
+                "warnings": [],
+            }
+            print(json.dumps(result, ensure_ascii=False, indent=2 if args.pretty else None))
+            return 1
+
+        existing_id = normalize_room_id(row_id_candidate(existing)) or row_id_candidate(existing)
+        fallback_title = collapse_line(args.title) or collapse_line(existing.get("title", ""))
+        prefixed, title_status, new_title, title_err = prefix_conversation_title(
+            conv_id,
+            existing_id,
+            fallback_title,
+        )
+        prefix_warnings = (
+            [f"Failed to prefix conversation title for {conv_id}: {title_err}"]
+            if title_err
+            else []
+        )
+        result = {
+            "status": "prefixed" if prefixed else "prefix_failed",
+            "id": existing_id,
+            "title": existing.get("title", ""),
+            "project": existing.get("project", ""),
+            "kind": existing.get("kind", ""),
+            "room_file": str((rooms_dir / f"{existing_id}.md").resolve()),
+            "lobby_file": str(lobby_path.resolve()),
+            "conversation_id": conv_id,
+            "conversation_link": f"conversation://{conv_id}",
+            "conversation_title_prefixed": prefixed,
+            "conversation_title_status": title_status,
+            "conversation_title": new_title,
+            "warnings": prefix_warnings,
+        }
+        print(json.dumps(result, ensure_ascii=False, indent=2 if args.pretty else None))
+        return 0 if prefixed else 1
+
     if existing is not None:
         existing_id = normalize_room_id(row_id_candidate(existing)) or row_id_candidate(existing)
         result: dict[str, Any] = {

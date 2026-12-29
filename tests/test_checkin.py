@@ -323,6 +323,124 @@ class TestCheckin(unittest.TestCase):
                 self.assertIsNotNone(err)
                 self.assertIn(expected, err)
 
+    def test_prefix_only_retries_existing_active_room(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            inn_dir = Path(tmp) / "inn"
+            conv_id = "55555555-5555-5555-5555-555555555555"
+
+            # Initial check-in succeeds on disk while ConversationService is unavailable.
+            code, initial = run_script(
+                CHECKIN_SCRIPT,
+                "--inn-dir", str(inn_dir),
+                "--conversation-id", conv_id,
+                "--project", "inn",
+                "--kind", "design",
+                "--title", "Retry prefix room",
+            )
+            self.assertEqual(code, 0)
+            self.assertEqual(initial["status"], "checked_in")
+            self.assertEqual(initial["id"], "R001")
+            self.assertFalse(initial["conversation_title_prefixed"])
+            self.assertEqual(initial["conversation_title_status"], "failed")
+            lobby_before = (inn_dir / "LOBBY.md").read_text(encoding="utf-8")
+            room_before = (inn_dir / "rooms" / "R001.md").read_text(encoding="utf-8")
+
+            # Retry with --prefix-only once ConversationService is reachable.
+            requests_seen: list[tuple[str, dict]] = []
+
+            def fake_urlopen(req, timeout=5):
+                body = json.loads(req.data.decode("utf-8"))
+                requests_seen.append((req.full_url, body))
+                if req.full_url.endswith("/GetConversation"):
+                    return _FakeResp(json.dumps({"annotations": {"title": "SPF SSO design"}, "state": {}}))
+                return _FakeResp("{}")
+
+            stdout = io.StringIO()
+            argv = [
+                "checkin.py",
+                "--inn-dir", str(inn_dir),
+                "--prefix-only",
+                "--conversation-id", conv_id,
+            ]
+            with mock.patch.dict(
+                os.environ,
+                {
+                    "ANTIGRAVITY_LS_ADDRESS": "127.0.0.1:43210",
+                    "ANTIGRAVITY_CSRF_TOKEN": "tok-123",
+                },
+                clear=False,
+            ), mock.patch.object(sys, "argv", argv), mock.patch(
+                "urllib.request.urlopen", side_effect=fake_urlopen
+            ), redirect_stdout(stdout):
+                code = checkin_mod.main()
+
+            res = json.loads(stdout.getvalue())
+            self.assertEqual(code, 0)
+            self.assertEqual(res["status"], "prefixed")
+            self.assertEqual(res["id"], "R001")
+            self.assertTrue(res["conversation_title_prefixed"])
+            self.assertEqual(res["conversation_title_status"], "prefixed")
+            self.assertEqual(res["conversation_title"], "[R001] SPF SSO design")
+            self.assertEqual(res["warnings"], [])
+            self.assertEqual(len(requests_seen), 2)
+            self.assertEqual(
+                requests_seen[1][1],
+                {"conversationId": conv_id, "annotations": {"title": "[R001] SPF SSO design"}},
+            )
+            # Files on disk remain untouched and no duplicate room is created.
+            self.assertEqual((inn_dir / "LOBBY.md").read_text(encoding="utf-8"), lobby_before)
+            self.assertEqual((inn_dir / "rooms" / "R001.md").read_text(encoding="utf-8"), room_before)
+            self.assertEqual(sorted(p.name for p in (inn_dir / "rooms").iterdir()), ["R001.md"])
+
+    def test_prefix_only_edge_cases(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            inn_dir = Path(tmp) / "inn"
+            conv_id = "66666666-6666-6666-6666-666666666666"
+
+            # Not in LOBBY.md -> not_found (exit 1).
+            code, missing = run_script(
+                CHECKIN_SCRIPT,
+                "--inn-dir", str(inn_dir),
+                "--prefix-only",
+                "--conversation-id", conv_id,
+            )
+            self.assertEqual(code, 1)
+            self.assertEqual(missing["status"], "not_found")
+
+            # Incompatible flags -> error (exit 2).
+            for bad_flag in ("--no-prefix-title", "--dry-run"):
+                code, err = run_script(
+                    CHECKIN_SCRIPT,
+                    "--inn-dir", str(inn_dir),
+                    "--prefix-only",
+                    bad_flag,
+                    "--conversation-id", conv_id,
+                )
+                self.assertEqual(code, 2)
+                self.assertEqual(err["status"], "error")
+
+            # Check in, then test prefix_failed when API is unavailable.
+            code, _ = run_script(
+                CHECKIN_SCRIPT,
+                "--inn-dir", str(inn_dir),
+                "--conversation-id", conv_id,
+                "--title", "Active room",
+                "--no-prefix-title",
+            )
+            self.assertEqual(code, 0)
+
+            code, failed = run_script(
+                CHECKIN_SCRIPT,
+                "--inn-dir", str(inn_dir),
+                "--prefix-only",
+                "--conversation-id", conv_id,
+            )
+            self.assertEqual(code, 1)
+            self.assertEqual(failed["status"], "prefix_failed")
+            self.assertFalse(failed["conversation_title_prefixed"])
+            self.assertEqual(failed["conversation_title_status"], "failed")
+            self.assertEqual(len(failed["warnings"]), 1)
+
 
 if __name__ == "__main__":
     unittest.main()

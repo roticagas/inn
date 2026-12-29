@@ -48,9 +48,17 @@ Run [checkin.py](../../scripts/checkin.py) **once on your first turn** (requires
      --summary '<1-2 line summary>'
    ```
 
-   Optional flags: `--decided '...'`, `--rejected '...'`, `--open-question '...'` (repeatable), `--no-prefix-title` (skip prefixing the Antigravity conversation title with `[R###]`), `--inn-dir '<path>'`, `--dry-run`, `--pretty`.
+   Optional flags: `--decided '...'`, `--rejected '...'`, `--open-question '...'` (repeatable), `--no-prefix-title` (skip prefixing the Antigravity conversation title with `[R###]`), `--prefix-only` (only prefix an already checked-in active room's conversation title without touching `~/.inn/` files), `--inn-dir '<path>'`, `--dry-run`, `--pretty`.
 
-   By default, `checkin.py` prefixes the Antigravity conversation title with `[R###]` via local `ConversationService` (replacing any prior `[R###]` prefix on re-check-in). If the sandbox blocks writing to `~/.inn/` or calling local `ConversationService`, retry that single command outside the sandbox. API failures emit a warning without rolling back the check-in.
+   By default, `checkin.py` prefixes the Antigravity conversation title with `[R###]` via local `ConversationService` (replacing any prior `[R###]` prefix on re-check-in).
+   - If the sandbox blocks writing to `~/.inn/` (the command errors before check-in), retry that single `checkin.py` command outside the sandbox.
+   - If `status: "checked_in"` succeeds **but** `conversation_title_status: "failed"` (for example, because `~/.inn/` was writable in the sandbox while local `ConversationService` was blocked), do **not** re-run a full check-in (it will return `already_checked_in`). Run a single follow-up command outside the sandbox to apply only the title prefix:
+
+     ```bash
+     python3 '<path-to-checkin.py>' --prefix-only --conversation-id '<conversation_id>'
+     ```
+
+     API failures emit a warning without rolling back the check-in.
 
 3. Handle the JSON response and reply immediately:
    - `status: "already_checked_in"`: report the existing `id`, `title`, and clickable `[<id>.md](file://<room_file>)` link, point to `/inn-maid` or `/inn-checkout`, and stop.
