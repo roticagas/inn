@@ -458,6 +458,119 @@ class TestMaid(unittest.TestCase):
             self.assertEqual(chat["context_tokens"], 20000)
             self.assertEqual(chat["output_tokens"], 450)
 
+    def test_maid_sync_metrics_backfills_legacy_room_with_dry_run_and_idempotency(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            inn_dir = root / "inn"
+            brain_dir = root / "brain"
+            conv_id = "ffffffff-1111-2222-3333-444444444444"
+            rooms_dir = inn_dir / "rooms"
+            rooms_dir.mkdir(parents=True)
+
+            # Seed a legacy room without conversation_* metrics.
+            (inn_dir / "LOBBY.md").write_text(
+                "# inn Lobby\n\n"
+                "| ID | Project | Kind | Title | Status / Open Point | Artifacts | Updated | Room |\n"
+                "| :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |\n"
+                f"| R001 | inn | idea | Legacy room | open: TBD | - | 2026-12-20 | [open](conversation://{conv_id}) |\n",
+                encoding="utf-8",
+            )
+            room_path = rooms_dir / "R001.md"
+            room_path.write_text(
+                "---\n"
+                "id: R001\n"
+                "title: Legacy room\n"
+                "project: inn\n"
+                "kind: idea\n"
+                "status: open\n"
+                "harness: antigravity\n"
+                f"conversation_id: {conv_id}\n"
+                f"conversation_link: conversation://{conv_id}\n"
+                "created: 2026-12-20\n"
+                "updated: 2026-12-20\n"
+                "last_synced: 2026-12-20T00:00:00Z\n"
+                "---\n\n"
+                "# R001: Legacy room\n",
+                encoding="utf-8",
+            )
+
+            logs_dir = brain_dir / conv_id / ".system_generated" / "logs"
+            logs_dir.mkdir(parents=True)
+            (logs_dir / "transcript.jsonl").write_text(
+                "\n".join(
+                    [
+                        json.dumps({"type": "USER_INPUT", "created_at": "2026-12-10T12:00:00Z", "content": "hi"}),
+                        json.dumps({"type": "PLANNER_RESPONSE", "created_at": "2026-12-10T12:00:04Z", "input_tokens": 3000, "cache_read_tokens": 7000, "output_tokens": 120}),
+                    ]
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+
+            lobby_before = (inn_dir / "LOBBY.md").read_text(encoding="utf-8")
+            room_before = room_path.read_text(encoding="utf-8")
+
+            # Dry run previews without modifying files.
+            proc_dry = subprocess.run(
+                [
+                    sys.executable, str(MAID_SCRIPT),
+                    "--inn-dir", str(inn_dir),
+                    "--brain-dir", str(brain_dir),
+                    "--sync-metrics",
+                    "--dry-run",
+                    "--no-api",
+                ],
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+            dry_report = json.loads(proc_dry.stdout)
+            self.assertTrue(dry_report["metrics_sync"]["dry_run"])
+            self.assertEqual(dry_report["metrics_sync"]["updated_rooms"], ["R001"])
+            self.assertEqual(room_path.read_text(encoding="utf-8"), room_before)
+
+            # Real run writes only conversation_* metrics and preserves updated/last_synced/LOBBY.md.
+            proc_sync = subprocess.run(
+                [
+                    sys.executable, str(MAID_SCRIPT),
+                    "--inn-dir", str(inn_dir),
+                    "--brain-dir", str(brain_dir),
+                    "--sync-metrics",
+                    "--no-api",
+                ],
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+            sync_report = json.loads(proc_sync.stdout)
+            self.assertFalse(sync_report["metrics_sync"]["dry_run"])
+            self.assertEqual(sync_report["metrics_sync"]["updated_rooms"], ["R001"])
+            room_after = room_path.read_text(encoding="utf-8")
+            self.assertIn("conversation_created: 2026-12-10\n", room_after)
+            self.assertIn("conversation_turns: 1\n", room_after)
+            self.assertIn("conversation_active_days: 1\n", room_after)
+            self.assertIn("conversation_context_tokens: 10000\n", room_after)
+            self.assertIn("updated: 2026-12-20\n", room_after)
+            self.assertIn("last_synced: 2026-12-20T00:00:00Z\n", room_after)
+            self.assertEqual((inn_dir / "LOBBY.md").read_text(encoding="utf-8"), lobby_before)
+
+            # Re-running --sync-metrics is idempotent (unchanged).
+            proc_again = subprocess.run(
+                [
+                    sys.executable, str(MAID_SCRIPT),
+                    "--inn-dir", str(inn_dir),
+                    "--brain-dir", str(brain_dir),
+                    "--sync-metrics",
+                    "--no-api",
+                ],
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+            again_report = json.loads(proc_again.stdout)
+            self.assertEqual(again_report["metrics_sync"]["updated_count"], 0)
+            self.assertEqual(again_report["metrics_sync"]["unchanged_count"], 1)
+
 
 if __name__ == "__main__":
     unittest.main()

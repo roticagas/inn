@@ -207,6 +207,75 @@ def _update_frontmatter_lines(fm_block: str, updates: dict[str, str]) -> str:
     return "\n".join(updated_lines)
 
 
+CONVERSATION_METRIC_KEYS = (
+    "conversation_created",
+    "conversation_turns",
+    "conversation_active_days",
+    "conversation_context_tokens",
+)
+
+
+def update_room_conversation_metrics(
+    text: str,
+    metrics: dict[str, str],
+) -> tuple[str, bool]:
+    """Update only `conversation_*` metric keys in room frontmatter.
+
+    Preserves all other frontmatter fields, body content, `updated`, and `last_synced`.
+    Returns `(updated_text, changed)`.
+    """
+    filtered = {
+        k: v.strip()
+        for k, v in metrics.items()
+        if k in CONVERSATION_METRIC_KEYS and isinstance(v, str) and v.strip()
+    }
+    if not filtered:
+        return text, False
+
+    normalized = _normalize_newlines(text)
+    if not normalized.startswith("---\n"):
+        return text, False
+    end = normalized.find("\n---\n", 4)
+    if end == -1:
+        return text, False
+
+    fm_block = normalized[4:end]
+    body = normalized[end + 5 :]
+    lines = fm_block.splitlines()
+    seen: set[str] = set()
+    updated_lines: list[str] = []
+
+    for line in lines:
+        if ":" in line and not line.lstrip().startswith("#"):
+            key = line.split(":", 1)[0].strip()
+            key_lower = key.lower()
+            if key_lower in filtered:
+                updated_lines.append(f"{key}: {filtered[key_lower]}")
+                seen.add(key_lower)
+                continue
+        updated_lines.append(line)
+
+    missing_lines = [
+        f"{k}: {filtered[k]}"
+        for k in CONVERSATION_METRIC_KEYS
+        if k in filtered and k not in seen
+    ]
+    if missing_lines:
+        insert_at = len(updated_lines)
+        for anchor in ("conversation_context_tokens", "conversation_active_days", "conversation_turns", "conversation_created", "conversation_link", "conversation_id"):
+            for idx, line in enumerate(updated_lines):
+                if ":" in line and not line.lstrip().startswith("#"):
+                    if line.split(":", 1)[0].strip().lower() == anchor:
+                        insert_at = idx + 1
+                        break
+            if insert_at != len(updated_lines):
+                break
+        updated_lines[insert_at:insert_at] = missing_lines
+
+    new_text = f"---\n" + "\n".join(updated_lines) + f"\n---\n{body}"
+    return new_text, new_text != normalized
+
+
 def _find_section_bounds(lines: list[str], section_prefix: str) -> tuple[int, int] | None:
     start: int | None = None
     for idx, line in enumerate(lines):

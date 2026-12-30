@@ -13,6 +13,7 @@ import json
 import os
 import re
 import sys
+import tempfile
 import urllib.error
 import urllib.request
 from datetime import date, datetime, timezone, tzinfo
@@ -42,6 +43,7 @@ from inn_common import (
     parse_md_table,
     split_md_row,
     summarize_transcript_lines,
+    update_room_conversation_metrics,
 )
 
 FENCED_BLOCK_RE = re.compile(r"^([`~]{3,})[^\n]*\n.*?^\1[ \t]*$", re.MULTILINE | re.DOTALL)
@@ -658,6 +660,85 @@ def find_new_unchecked_conversations(
     return [item[3] for item in candidates]
 
 
+def _atomic_write_text(path: Path, content: str) -> None:
+    data = content.encode("utf-8")
+    fd, tmp_name = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=str(path.parent))
+    tmp_path = Path(tmp_name)
+    try:
+        with os.fdopen(fd, "wb") as fh:
+            fh.write(data)
+        os.replace(tmp_path, path)
+    except BaseException:
+        try:
+            tmp_path.unlink()
+        except OSError:
+            pass
+        raise
+
+
+def sync_rooms_metrics(
+    rooms: list[dict[str, Any]],
+    *,
+    dry_run: bool = False,
+) -> dict[str, Any]:
+    updated_rooms: list[str] = []
+    unchanged_count = 0
+    skipped_count = 0
+    errors: list[str] = []
+
+    for room in rooms:
+        room_id = str(room.get("id") or "")
+        room_file = str(room.get("room_file") or "")
+        room_path = Path(room_file) if room_file else None
+        if room_path is None or not room_path.is_file():
+            skipped_count += 1
+            continue
+
+        chat = room.get("chat") or {}
+        metrics: dict[str, str] = {}
+        if chat.get("created_date"):
+            metrics["conversation_created"] = str(chat["created_date"])
+        if chat.get("turns") is not None:
+            metrics["conversation_turns"] = str(chat["turns"])
+        if chat.get("active_days") is not None:
+            metrics["conversation_active_days"] = str(chat["active_days"])
+        if chat.get("context_tokens") is not None:
+            metrics["conversation_context_tokens"] = str(chat["context_tokens"])
+
+        if not metrics:
+            skipped_count += 1
+            continue
+
+        try:
+            raw = room_path.read_text(encoding="utf-8", errors="replace")
+        except OSError as exc:
+            errors.append(f"Cannot read {room_path}: {exc}")
+            continue
+
+        new_text, changed = update_room_conversation_metrics(raw, metrics)
+        if not changed:
+            unchanged_count += 1
+            continue
+
+        if not dry_run:
+            try:
+                _atomic_write_text(room_path, new_text)
+            except OSError as exc:
+                errors.append(f"Cannot write {room_path}: {exc}")
+                continue
+
+        updated_rooms.append(room_id)
+
+    return {
+        "dry_run": dry_run,
+        "updated_count": len(updated_rooms),
+        "unchanged_count": unchanged_count,
+        "skipped_count": skipped_count,
+        "updated_rooms": updated_rooms,
+        "errors": errors,
+    }
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(
         description="Read-only scanner for checked-in `inn` rooms."
@@ -684,6 +765,16 @@ def main() -> int:
         "--new-since-checkin",
         action="store_true",
         help="Also list unarchived top-level conversations created on or after the latest check-in date.",
+    )
+    parser.add_argument(
+        "--sync-metrics",
+        action="store_true",
+        help="Backfill/update only conversation_* frontmatter metrics in active rooms/R###.md files (preserves updated, last_synced, body, and LOBBY.md).",
+    )
+    parser.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="Preview --sync-metrics without modifying any files.",
     )
     parser.add_argument(
         "--no-api",
@@ -733,6 +824,11 @@ def main() -> int:
         "warnings": lobby_warnings + ([api_warning] if api_warning else []),
         "rooms": rooms,
     }
+
+    if args.sync_metrics:
+        sync_result = sync_rooms_metrics(rooms, dry_run=args.dry_run)
+        report["metrics_sync"] = sync_result
+        report["warnings"].extend(sync_result["errors"])
 
     if args.new_since_checkin:
         local_tz = datetime.now().astimezone().tzinfo or timezone.utc

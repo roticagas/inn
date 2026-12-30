@@ -22,6 +22,7 @@ from inn_common import (
     split_md_row,
     summarize_transcript_lines,
     update_room_checkout,
+    update_room_conversation_metrics,
     yaml_scalar,
 )
 
@@ -191,6 +192,50 @@ class TestInnCommon(unittest.TestCase):
         self.assertEqual(empty["first_at"], "")
         self.assertIsNone(empty["turns"])
         self.assertIsNone(empty["context_tokens"])
+
+    def test_update_room_conversation_metrics_inserts_updates_and_preserves_other_fields(self) -> None:
+        legacy = (
+            "---\n"
+            "id: R001\n"
+            "conversation_id: aaa\n"
+            "conversation_link: conversation://aaa\n"
+            "created: 2026-12-20\n"
+            "updated: 2026-12-20\n"
+            "last_synced: 2026-12-20T00:00:00Z\n"
+            "---\n\n"
+            "# R001: Legacy\n"
+        )
+        updated, changed = update_room_conversation_metrics(
+            legacy,
+            {
+                "conversation_created": "2026-12-10",
+                "conversation_turns": "5",
+                "conversation_active_days": "2",
+                "conversation_context_tokens": "12000",
+                "updated": "2099-01-01",  # ignored
+            },
+        )
+        self.assertTrue(changed)
+        self.assertIn("conversation_link: conversation://aaa\nconversation_created: 2026-12-10\n", updated)
+        self.assertIn("conversation_turns: 5\n", updated)
+        self.assertIn("conversation_active_days: 2\n", updated)
+        self.assertIn("conversation_context_tokens: 12000\n", updated)
+        self.assertIn("updated: 2026-12-20\n", updated)
+        self.assertIn("last_synced: 2026-12-20T00:00:00Z\n", updated)
+        self.assertNotIn("2099-01-01", updated)
+
+        # Idempotent when values already match.
+        same, changed_again = update_room_conversation_metrics(
+            updated,
+            {
+                "conversation_created": "2026-12-10",
+                "conversation_turns": "5",
+                "conversation_active_days": "2",
+                "conversation_context_tokens": "12000",
+            },
+        )
+        self.assertFalse(changed_again)
+        self.assertEqual(same, updated)
 
 
 if __name__ == "__main__":

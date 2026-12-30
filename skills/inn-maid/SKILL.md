@@ -30,6 +30,7 @@ Audit **only** the rooms already checked in to `<INN_DIR>/LOBBY.md` (default: `~
    - `--room <ID>` if the user asked to audit one room (accepts `R001`, `r001`, `001`)
    - `--stale-days <N>` to adjust the staleness threshold (default: `7`)
    - `--new-since-checkin` **only when explicitly requested** to also list unarchived top-level conversations created on or after the latest check-in date (local date, compared against `rooms/R###.md` `created`, falling back to `LOBBY.md` `Updated` / `ARCHIVE.md` `Checked Out`)
+   - `--sync-metrics` **only when explicitly requested** to backfill/update only `conversation_*` frontmatter metrics (`conversation_created`, `conversation_turns`, `conversation_active_days`, `conversation_context_tokens`) in active `rooms/R###.md` files without touching `updated`, `last_synced`, body sections, or `LOBBY.md` (pair with `--dry-run` to preview)
    - `--no-api` if the local `ConversationService` is unavailable
 
    If the sandbox blocks the local `ConversationService` call, rerun with `--no-api` (the script still inspects `LOBBY.md`, `rooms/*.md`, artifacts, and local transcripts if accessible) or mention the warning in the report.
