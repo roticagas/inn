@@ -17,8 +17,10 @@ from inn_common import (
     is_artifact_md,
     normalize_room_id,
     parse_frontmatter,
+    parse_nonneg_int,
     remove_lobby_row,
     split_md_row,
+    summarize_transcript_lines,
     update_room_checkout,
     yaml_scalar,
 )
@@ -151,6 +153,44 @@ class TestInnCommon(unittest.TestCase):
             format_prefixed_title("R006", "", ""),
             "[R006]",
         )
+
+    def test_parse_nonneg_int(self) -> None:
+        self.assertEqual(parse_nonneg_int(0), 0)
+        self.assertEqual(parse_nonneg_int(42), 42)
+        self.assertEqual(parse_nonneg_int(" 128 "), 128)
+        self.assertIsNone(parse_nonneg_int(-1))
+        self.assertIsNone(parse_nonneg_int(True))
+        self.assertIsNone(parse_nonneg_int("abc"))
+        self.assertIsNone(parse_nonneg_int("²"))
+        self.assertIsNone(parse_nonneg_int(None))
+
+    def test_summarize_transcript_lines(self) -> None:
+        bkk = timezone(timedelta(hours=7))
+        lines = [
+            b"not-json\n",
+            # 2026-12-15 01:00+07 -> local date 2026-12-15
+            b'{"type":"USER_INPUT","created_at":"2026-12-14T18:00:00Z","content":"hi"}\n',
+            b'{"type":"PLANNER_RESPONSE","created_at":"2026-12-14T18:00:05Z","input_tokens":1000,"cache_read_tokens":0,"output_tokens":120}\n',
+            # 2026-12-15 23:00+07 -> same local date 2026-12-15
+            b'{"type":"USER_INPUT","created_at":"2026-12-15T16:00:00Z","content":"more"}\n',
+            # 2026-12-20 10:00+07 -> second distinct local date 2026-12-20
+            b'{"type":"USER_INPUT","created_at":"2026-12-20T03:00:00Z","content":"later"}\n',
+            b'{"type":"PLANNER_RESPONSE","created_at":"2026-12-20T03:00:10Z","input_tokens":5000,"cache_read_tokens":45000,"output_tokens":380}\n',
+        ]
+        stats = summarize_transcript_lines(lines, tz=bkk)
+        self.assertTrue(stats["has_data"])
+        self.assertEqual(stats["first_at"], "2026-12-14T18:00:00Z")
+        self.assertEqual(stats["last_at"], "2026-12-20T03:00:10Z")
+        self.assertEqual(stats["turns"], 3)
+        self.assertEqual(stats["active_days"], 2)
+        self.assertEqual(stats["context_tokens"], 50000)
+        self.assertEqual(stats["output_tokens"], 500)
+
+        empty = summarize_transcript_lines([], tz=bkk)
+        self.assertFalse(empty["has_data"])
+        self.assertEqual(empty["first_at"], "")
+        self.assertIsNone(empty["turns"])
+        self.assertIsNone(empty["context_tokens"])
 
 
 if __name__ == "__main__":

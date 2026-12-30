@@ -300,6 +300,47 @@ class TestKnock(unittest.TestCase):
             self.assertEqual(c4, 1)
             self.assertEqual(r4["status"], "not_found")
 
+    def test_knock_reads_conversation_metrics_from_room_frontmatter(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            inn_dir = root / "inn"
+            brain_dir = root / "brain"
+            conv_id = "abababab-1111-2222-3333-444444444444"
+            logs_dir = brain_dir / conv_id / ".system_generated" / "logs"
+            logs_dir.mkdir(parents=True)
+            (logs_dir / "transcript.jsonl").write_text(
+                "\n".join(
+                    [
+                        json.dumps({"type": "USER_INPUT", "created_at": "2026-12-10T12:00:00Z", "content": "hi"}),
+                        json.dumps({"type": "PLANNER_RESPONSE", "created_at": "2026-12-10T12:00:05Z", "input_tokens": 5000, "cache_read_tokens": 10000, "output_tokens": 200}),
+                    ]
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+
+            code_in, _ = run_script(
+                CHECKIN_SCRIPT,
+                "--inn-dir", str(inn_dir),
+                "--brain-dir", str(brain_dir),
+                "--conversation-id", conv_id,
+                "--project", "inn",
+                "--kind", "idea",
+                "--title", "Old chat room",
+                "--no-prefix-title",
+            )
+            self.assertEqual(code_in, 0)
+            room_before = (inn_dir / "rooms" / "R001.md").read_text(encoding="utf-8")
+
+            code, res = run_script(KNOCK_SCRIPT, "--inn-dir", str(inn_dir), "--room", "R001")
+            self.assertEqual(code, 0)
+            self.assertEqual(res["conversation_created"], "2026-12-10")
+            self.assertIsNotNone(res["conversation_age_days"])
+            self.assertEqual(res["conversation_turns"], 1)
+            self.assertEqual(res["conversation_active_days"], 1)
+            self.assertEqual(res["conversation_context_tokens"], 15000)
+            self.assertEqual((inn_dir / "rooms" / "R001.md").read_text(encoding="utf-8"), room_before)
+
 
 if __name__ == "__main__":
     unittest.main()

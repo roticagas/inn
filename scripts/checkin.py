@@ -42,10 +42,12 @@ from inn_common import (
     format_prefixed_title,
     is_artifact_md,
     normalize_room_id,
+    parse_local_date,
     parse_md_table as parse_md_table_text,
     row_id_candidate,
     row_matches_conv,
     sanitize_cell,
+    summarize_transcript_lines,
     yaml_scalar,
 )
 
@@ -183,6 +185,40 @@ def scan_artifacts(
     return artifacts, warnings
 
 
+def scan_transcript_stats(
+    artifact_dir: Path | None,
+) -> tuple[dict[str, Any], list[str]]:
+    empty: dict[str, Any] = {
+        "conversation_created": "",
+        "conversation_turns": None,
+        "conversation_active_days": None,
+        "conversation_context_tokens": None,
+        "conversation_output_tokens": None,
+    }
+    if artifact_dir is None:
+        return empty, []
+    transcript_path = artifact_dir / ".system_generated" / "logs" / "transcript.jsonl"
+    if not transcript_path.is_file():
+        return empty, []
+    try:
+        with transcript_path.open("rb") as fh:
+            stats = summarize_transcript_lines(fh)
+    except OSError as exc:
+        return empty, [f"Cannot read transcript {transcript_path}: {exc}"]
+
+    created_date = parse_local_date(stats.get("first_at"))
+    return (
+        {
+            "conversation_created": created_date.isoformat() if created_date else "",
+            "conversation_turns": stats.get("turns"),
+            "conversation_active_days": stats.get("active_days"),
+            "conversation_context_tokens": stats.get("context_tokens"),
+            "conversation_output_tokens": stats.get("output_tokens"),
+        },
+        [],
+    )
+
+
 def format_artifacts_cell(artifacts: list[dict[str, str]]) -> str:
     count = len(artifacts)
     if count == 0:
@@ -215,6 +251,7 @@ def build_room_markdown(
     open_questions: list[str],
     artifacts: list[dict[str, str]],
     previous_rooms: list[dict[str, str]],
+    conversation_stats: dict[str, Any] | None = None,
 ) -> str:
     if artifacts:
         art_lines = []
@@ -231,6 +268,16 @@ def build_room_markdown(
     open_block = format_bullets(open_questions, "None recorded yet.")
     prev_ids = ", ".join(r["id"] for r in previous_rooms)
     prev_fm_line = f"previous_rooms: {prev_ids}\n" if prev_ids else ""
+    stats = conversation_stats or {}
+    conv_metric_lines = ""
+    if stats.get("conversation_created"):
+        conv_metric_lines += f"conversation_created: {stats['conversation_created']}\n"
+    if stats.get("conversation_turns") is not None:
+        conv_metric_lines += f"conversation_turns: {stats['conversation_turns']}\n"
+    if stats.get("conversation_active_days") is not None:
+        conv_metric_lines += f"conversation_active_days: {stats['conversation_active_days']}\n"
+    if stats.get("conversation_context_tokens") is not None:
+        conv_metric_lines += f"conversation_context_tokens: {stats['conversation_context_tokens']}\n"
     checkin_log_line = (
         f"- {today}: Checked in (previously opened in {prev_ids}).\n"
         if prev_ids
@@ -247,6 +294,7 @@ def build_room_markdown(
         "harness: antigravity\n"
         f"conversation_id: {conv_id}\n"
         f"conversation_link: conversation://{conv_id}\n"
+        f"{conv_metric_lines}"
         f"{prev_fm_line}"
         f"created: {today}\n"
         f"updated: {today}\n"
@@ -330,6 +378,7 @@ def build_result(
     artifacts: list[dict[str, str]],
     artifacts_cell: str,
     previous_rooms: list[dict[str, str]],
+    conversation_stats: dict[str, Any],
     conversation_title_prefixed: bool,
     conversation_title_status: str,
     conversation_title: str,
@@ -349,6 +398,11 @@ def build_result(
         "lobby_file": str(lobby_file),
         "conversation_id": conv_id,
         "conversation_link": f"conversation://{conv_id}",
+        "conversation_created": conversation_stats.get("conversation_created", ""),
+        "conversation_turns": conversation_stats.get("conversation_turns"),
+        "conversation_active_days": conversation_stats.get("conversation_active_days"),
+        "conversation_context_tokens": conversation_stats.get("conversation_context_tokens"),
+        "conversation_output_tokens": conversation_stats.get("conversation_output_tokens"),
         "artifact_count": len(artifacts),
         "artifacts": [a["name"] for a in artifacts],
         "artifacts_cell": artifacts_cell,
@@ -635,8 +689,9 @@ def main() -> int:
     artifact_dir, art_dir_warnings = resolve_artifact_dir(args.artifact_dir, brain_root, conv_id)
     artifacts, art_scan_warnings = scan_artifacts(artifact_dir)
     artifacts_cell = format_artifacts_cell(artifacts)
+    conversation_stats, transcript_warnings = scan_transcript_stats(artifact_dir)
 
-    warnings = art_dir_warnings + art_scan_warnings
+    warnings = art_dir_warnings + art_scan_warnings + transcript_warnings
 
     now_utc = datetime.now(timezone.utc)
     today = now_utc.astimezone().strftime("%Y-%m-%d")
@@ -662,6 +717,7 @@ def main() -> int:
             artifacts=artifacts,
             artifacts_cell=artifacts_cell,
             previous_rooms=previous_rooms,
+            conversation_stats=conversation_stats,
             conversation_title_prefixed=False,
             conversation_title_status="skipped_dry_run",
             conversation_title="",
@@ -697,6 +753,7 @@ def main() -> int:
             open_questions=open_questions,
             artifacts=artifacts,
             previous_rooms=previous_rooms,
+            conversation_stats=conversation_stats,
         )
         try:
             with candidate_path.open("x", encoding="utf-8") as fh:
@@ -764,6 +821,7 @@ def main() -> int:
         artifacts=artifacts,
         artifacts_cell=artifacts_cell,
         previous_rooms=previous_rooms,
+        conversation_stats=conversation_stats,
         conversation_title_prefixed=conversation_title_prefixed,
         conversation_title_status=conversation_title_status,
         conversation_title=conversation_title,

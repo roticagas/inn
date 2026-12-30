@@ -441,6 +441,51 @@ class TestCheckin(unittest.TestCase):
             self.assertEqual(failed["conversation_title_status"], "failed")
             self.assertEqual(len(failed["warnings"]), 1)
 
+    def test_checkin_records_conversation_metrics_from_transcript(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            inn_dir = root / "inn"
+            brain_dir = root / "brain"
+            conv_id = "77777777-7777-7777-7777-777777777777"
+            logs_dir = brain_dir / conv_id / ".system_generated" / "logs"
+            logs_dir.mkdir(parents=True)
+            (logs_dir / "transcript.jsonl").write_text(
+                "\n".join(
+                    [
+                        json.dumps({"type": "USER_INPUT", "created_at": "2026-12-10T12:00:00Z", "content": "start"}),
+                        json.dumps({"type": "PLANNER_RESPONSE", "created_at": "2026-12-10T12:00:05Z", "input_tokens": 2000, "cache_read_tokens": 0, "output_tokens": 150}),
+                        json.dumps({"type": "USER_INPUT", "created_at": "2026-12-15T12:00:00Z", "content": "follow up"}),
+                        json.dumps({"type": "PLANNER_RESPONSE", "created_at": "2026-12-15T12:00:05Z", "input_tokens": 4000, "cache_read_tokens": 26000, "output_tokens": 250}),
+                    ]
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+
+            code, res = run_script(
+                CHECKIN_SCRIPT,
+                "--inn-dir", str(inn_dir),
+                "--brain-dir", str(brain_dir),
+                "--conversation-id", conv_id,
+                "--project", "inn",
+                "--kind", "design",
+                "--title", "Old conversation checked in later",
+                "--no-prefix-title",
+            )
+            self.assertEqual(code, 0)
+            self.assertEqual(res["status"], "checked_in")
+            self.assertEqual(res["conversation_created"], "2026-12-10")
+            self.assertEqual(res["conversation_turns"], 2)
+            self.assertEqual(res["conversation_active_days"], 2)
+            self.assertEqual(res["conversation_context_tokens"], 30000)
+            self.assertEqual(res["conversation_output_tokens"], 400)
+
+            room_text = (inn_dir / "rooms" / "R001.md").read_text(encoding="utf-8")
+            self.assertIn("conversation_created: 2026-12-10\n", room_text)
+            self.assertIn("conversation_turns: 2\n", room_text)
+            self.assertIn("conversation_active_days: 2\n", room_text)
+            self.assertIn("conversation_context_tokens: 30000\n", room_text)
+
 
 if __name__ == "__main__":
     unittest.main()

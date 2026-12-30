@@ -41,6 +41,7 @@ from inn_common import (
     parse_local_date,
     parse_md_table,
     split_md_row,
+    summarize_transcript_lines,
 )
 
 FENCED_BLOCK_RE = re.compile(r"^([`~]{3,})[^\n]*\n.*?^\1[ \t]*$", re.MULTILINE | re.DOTALL)
@@ -262,6 +263,19 @@ def read_transcript_tail(
     return messages[-max_messages:], mtime, None
 
 
+def read_transcript_stats(
+    transcript_path: Path,
+) -> tuple[dict[str, Any], str | None]:
+    empty = summarize_transcript_lines(())
+    try:
+        with transcript_path.open("rb") as fh:
+            return summarize_transcript_lines(fh), None
+    except FileNotFoundError:
+        return empty, None
+    except OSError as exc:
+        return empty, f"Cannot read transcript {transcript_path}: {exc}"
+
+
 def scan_artifacts(
     brain_dir: Path,
     linked_names: set[str],
@@ -395,6 +409,7 @@ def inspect_room(
     total_checked = 0
     recent_messages: list[dict[str, str]] = []
     transcript_mtime: datetime | None = None
+    transcript_stats = summarize_transcript_lines(())
 
     if conv_id:
         resolved_root = brain_root.resolve()
@@ -417,9 +432,20 @@ def inspect_room(
             recent_messages, transcript_mtime, tr_err = read_transcript_tail(transcript_path)
             if tr_err:
                 warnings.append(tr_err)
+            if transcript_mtime is not None:
+                transcript_stats, stats_err = read_transcript_stats(transcript_path)
+                if stats_err and not tr_err:
+                    warnings.append(stats_err)
 
     effective_chat_dt = chat_updated_dt or transcript_mtime
     chat_days_idle = days_ago(effective_chat_dt, now)
+    chat_created_raw = (
+        (chat_info.get("createTime") or "").strip()
+        or str(transcript_stats.get("first_at") or "").strip()
+        or meta.get("conversation_created", "").strip()
+    )
+    chat_created_date = parse_local_date(chat_created_raw)
+    chat_age_days = days_ago(chat_created_raw, now)
 
     signals: list[str] = []
     if new_artifacts:
@@ -449,6 +475,7 @@ def inspect_room(
         "project": meta.get("project") or lobby_row.get("project") or "",
         "kind": meta.get("kind") or lobby_row.get("kind") or "",
         "status": meta.get("status") or "",
+        "created": meta.get("created") or "",
         "updated": updated_str,
         "last_synced": last_synced_str,
         "days_since_updated": room_days_old,
@@ -458,8 +485,15 @@ def inspect_room(
         "conversation_link": f"conversation://{conv_id}" if conv_id else "",
         "chat": {
             "title": chat_info.get("title", ""),
+            "createTime": chat_created_raw,
+            "created_date": chat_created_date.isoformat() if chat_created_date else "",
+            "age_days": chat_age_days,
             "updateTime": effective_chat_dt.isoformat() if effective_chat_dt else "",
             "days_idle": chat_days_idle,
+            "turns": transcript_stats.get("turns"),
+            "active_days": transcript_stats.get("active_days"),
+            "context_tokens": transcript_stats.get("context_tokens"),
+            "output_tokens": transcript_stats.get("output_tokens"),
             "runState": chat_info.get("runState", ""),
             "archived": bool(chat_info.get("archived")),
             "pinned": bool(chat_info.get("pinned")),

@@ -32,6 +32,7 @@ from inn_common import (
     normalize_room_id,
     parse_frontmatter,
     parse_md_table,
+    parse_nonneg_int,
     row_id_candidate,
 )
 
@@ -187,39 +188,38 @@ def extract_bullets(section_text: str) -> list[str]:
     return items
 
 
-def read_room_context(room_path: Path) -> tuple[dict[str, Any], list[str]]:
+def read_room_context(room_path: Path, now_utc: datetime) -> tuple[dict[str, Any], list[str]]:
+    empty: dict[str, Any] = {
+        "conversation_created": "",
+        "conversation_age_days": None,
+        "conversation_turns": None,
+        "conversation_active_days": None,
+        "conversation_context_tokens": None,
+        "summary": "",
+        "decided": [],
+        "rejected": [],
+        "open_questions": [],
+        "artifacts": [],
+        "recent_log": [],
+    }
     if not room_path.is_file():
-        return (
-            {
-                "summary": "",
-                "decided": [],
-                "rejected": [],
-                "open_questions": [],
-                "artifacts": [],
-                "recent_log": [],
-            },
-            [f"Room file not found: {room_path}"],
-        )
+        return empty, [f"Room file not found: {room_path}"]
     try:
         text = room_path.read_text(encoding="utf-8", errors="replace")
     except OSError as exc:
-        return (
-            {
-                "summary": "",
-                "decided": [],
-                "rejected": [],
-                "open_questions": [],
-                "artifacts": [],
-                "recent_log": [],
-            },
-            [f"Cannot read {room_path}: {exc}"],
-        )
+        return empty, [f"Cannot read {room_path}: {exc}"]
 
-    _meta, body = parse_frontmatter(text)
+    meta, body = parse_frontmatter(text)
     sections = parse_sections(body)
     log_items = extract_bullets(find_section(sections, "log"))
+    conv_created = meta.get("conversation_created", "").strip()
     return (
         {
+            "conversation_created": conv_created,
+            "conversation_age_days": days_ago(conv_created, now_utc) if conv_created else None,
+            "conversation_turns": parse_nonneg_int(meta.get("conversation_turns")),
+            "conversation_active_days": parse_nonneg_int(meta.get("conversation_active_days")),
+            "conversation_context_tokens": parse_nonneg_int(meta.get("conversation_context_tokens")),
             "summary": find_section(sections, "summary"),
             "decided": extract_bullets(find_section(sections, "key points")),
             "rejected": extract_bullets(find_section(sections, "rejected")),
@@ -625,7 +625,7 @@ def main() -> int:
     conv_id = extract_row_conv_id(row)
     room_status, open_point = split_status_open_point(row.get("status / open point", ""))
     room_path = rooms_dir / f"{room_id}.md"
-    context, ctx_warnings = read_room_context(room_path)
+    context, ctx_warnings = read_room_context(room_path, now_utc)
     warnings.extend(ctx_warnings)
 
     prev_last_knocked = chosen["last_knocked"]

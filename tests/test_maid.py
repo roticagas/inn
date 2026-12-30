@@ -397,6 +397,67 @@ class TestMaid(unittest.TestCase):
             self.assertEqual(report["unchecked_count"], 1)
             self.assertEqual(report["unchecked_conversations"][0]["conversation_id"], stray_cid)
 
+    def test_maid_reports_conversation_age_turns_and_tokens(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            inn_dir = root / "inn"
+            brain_dir = root / "brain"
+            conv_id = "eeeeeeee-1111-2222-3333-444444444444"
+            logs_dir = brain_dir / conv_id / ".system_generated" / "logs"
+            logs_dir.mkdir(parents=True)
+            (logs_dir / "transcript.jsonl").write_text(
+                "\n".join(
+                    [
+                        json.dumps({"type": "USER_INPUT", "created_at": "2026-12-10T12:00:00Z", "content": "first"}),
+                        json.dumps({"type": "PLANNER_RESPONSE", "created_at": "2026-12-10T12:00:03Z", "input_tokens": 1200, "cache_read_tokens": 800, "output_tokens": 100}),
+                        json.dumps({"type": "USER_INPUT", "created_at": "2026-12-12T12:00:00Z", "content": "second"}),
+                        json.dumps({"type": "PLANNER_RESPONSE", "created_at": "2026-12-12T12:00:04Z", "input_tokens": 3000, "cache_read_tokens": 17000, "output_tokens": 350}),
+                    ]
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+
+            subprocess.run(
+                [
+                    sys.executable, str(CHECKIN_SCRIPT),
+                    "--inn-dir", str(inn_dir),
+                    "--brain-dir", str(brain_dir),
+                    "--conversation-id", conv_id,
+                    "--project", "inn",
+                    "--kind", "idea",
+                    "--title", "Long running chat",
+                    "--no-prefix-title",
+                ],
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+
+            proc = subprocess.run(
+                [
+                    sys.executable, str(MAID_SCRIPT),
+                    "--inn-dir", str(inn_dir),
+                    "--brain-dir", str(brain_dir),
+                    "--room", "001",
+                    "--no-api",
+                ],
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+            report = json.loads(proc.stdout)
+            room = report["rooms"][0]
+            self.assertTrue(room["created"])
+            chat = room["chat"]
+            self.assertEqual(chat["createTime"], "2026-12-10T12:00:00Z")
+            self.assertEqual(chat["created_date"], "2026-12-10")
+            self.assertIsNotNone(chat["age_days"])
+            self.assertEqual(chat["turns"], 2)
+            self.assertEqual(chat["active_days"], 2)
+            self.assertEqual(chat["context_tokens"], 20000)
+            self.assertEqual(chat["output_tokens"], 450)
+
 
 if __name__ == "__main__":
     unittest.main()

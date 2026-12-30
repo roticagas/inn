@@ -40,7 +40,7 @@ Audit **only** the rooms already checked in to `<INN_DIR>/LOBBY.md` (default: `~
    - `signals`: `new_artifacts`, `modified_artifacts`, `chat_activity_after_note`, `all_artifact_tasks_checked`, `conversation_archived`, `stale`
    - `unchecked_tasks` / `checked_tasks`
    - `new_artifacts` / `modified_artifacts` / `artifacts`
-   - `chat.days_idle`, `chat.archived`, `days_since_updated`
+   - `chat.days_idle`, `chat.age_days`, `chat.created_date`, `chat.turns`, `chat.active_days`, `chat.context_tokens`, `chat.archived`, `days_since_updated`
    - `recent_messages` (to judge whether the discussion sounds wrapped up vs still open)
    - `warnings` (for example permission errors reading a room's brain directory)
 
@@ -58,5 +58,5 @@ Audit **only** the rooms already checked in to `<INN_DIR>/LOBBY.md` (default: `~
    - For new unchecked-in conversations (when `--new-since-checkin` was passed), ask: *"Do you want to check in any of these conversations with `/inn-checkin`?"*
 
 6. **Only after explicit user confirmation:**
-   - For approved note refreshes: update only the confirmed `rooms/R###.md` files (sections, `Artifacts`, `updated`, `last_synced` in ISO 8601 UTC, `## Log`) and their corresponding rows in `LOBBY.md`.
+   - For approved note refreshes: update only the confirmed `rooms/R###.md` files (sections, `Artifacts`, `conversation_created`, `conversation_turns`, `conversation_active_days`, `conversation_context_tokens`, `updated`, `last_synced` in ISO 8601 UTC, `## Log`) and their corresponding rows in `LOBBY.md`.
    - For approved checkouts: follow the `/inn-checkout` procedure (record `Outcome`, update frontmatter to `status: checked-out` + `checked_out: YYYY-MM-DD`, remove from `LOBBY.md`, append to `ARCHIVE.md`).

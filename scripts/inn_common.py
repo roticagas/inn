@@ -7,8 +7,11 @@ text/table/frontmatter/date transformations. Performs zero file or network I/O.
 
 from __future__ import annotations
 
+import json
 import re
+from collections.abc import Iterable
 from datetime import date, datetime, timezone, tzinfo
+from typing import Any
 
 ROOM_ID_RE = re.compile(r"^(?:R|r|ห้อง\s*)?(\d+)$")
 ROOM_FILE_RE = re.compile(r"^[Rr](\d+)\.md$")
@@ -423,3 +426,90 @@ def days_ago(
     if target_date is None:
         return None
     return max(0, (today_local - target_date).days)
+
+
+def parse_nonneg_int(value: Any) -> int | None:
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        return value if value >= 0 else None
+    if isinstance(value, str):
+        raw = value.strip()
+        if raw.isascii() and raw.isdigit():
+            return int(raw)
+    return None
+
+
+def summarize_transcript_lines(
+    lines: Iterable[bytes | str],
+    *,
+    tz: tzinfo | None = None,
+) -> dict[str, Any]:
+    """Compute pure conversation metrics from `transcript.jsonl` lines."""
+    local_tz = tz or datetime.now().astimezone().tzinfo or timezone.utc
+    first_dt: datetime | None = None
+    first_at = ""
+    last_dt: datetime | None = None
+    last_at = ""
+    turns = 0
+    user_dates: set[date] = set()
+    all_dates: set[date] = set()
+    context_tokens: int | None = None
+    output_tokens_sum = 0
+    saw_output_tokens = False
+    record_count = 0
+
+    for raw_line in lines:
+        if isinstance(raw_line, bytes):
+            line_str = raw_line.decode("utf-8", errors="replace").strip()
+        else:
+            line_str = raw_line.strip()
+        if not line_str:
+            continue
+        try:
+            rec = json.loads(line_str)
+        except json.JSONDecodeError:
+            continue
+        if not isinstance(rec, dict):
+            continue
+        record_count += 1
+
+        rec_type = rec.get("type")
+        created_at = rec.get("created_at")
+        created_str = created_at.strip() if isinstance(created_at, str) else ""
+        if created_str:
+            dt = parse_iso_dt(created_str)
+            if dt is not None:
+                if first_dt is None or dt < first_dt:
+                    first_dt = dt
+                    first_at = created_str
+                if last_dt is None or dt > last_dt:
+                    last_dt = dt
+                    last_at = created_str
+                local_d = dt.astimezone(local_tz).date()
+                all_dates.add(local_d)
+                if rec_type == "USER_INPUT":
+                    user_dates.add(local_d)
+
+        if rec_type == "USER_INPUT":
+            turns += 1
+        elif rec_type == "PLANNER_RESPONSE":
+            inp = parse_nonneg_int(rec.get("input_tokens"))
+            if inp is not None:
+                cache_read = parse_nonneg_int(rec.get("cache_read_tokens")) or 0
+                context_tokens = inp + cache_read
+            out = parse_nonneg_int(rec.get("output_tokens"))
+            if out is not None:
+                output_tokens_sum += out
+                saw_output_tokens = True
+
+    active_days = len(user_dates) if user_dates else len(all_dates)
+    return {
+        "has_data": record_count > 0,
+        "first_at": first_at,
+        "last_at": last_at,
+        "turns": turns if record_count > 0 else None,
+        "active_days": active_days if record_count > 0 else None,
+        "context_tokens": context_tokens,
+        "output_tokens": output_tokens_sum if saw_output_tokens else None,
+    }

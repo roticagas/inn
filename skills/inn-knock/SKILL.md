@@ -49,7 +49,7 @@ If the sandbox blocks writing `.knock.json` inside `~/.inn/`, retry outside the 
 - `status: "not_found"`: report no matching active room was found and suggest `/inn-lobby`.
 - `status: "error"`: report the error clearly.
 - `status: "knocked"` (or `status: "dry_run"`): craft a short, inviting knock message (~8–10 lines) in the user's language:
-  1. **Header:** `🚪` + clickable room link `[<ID>](file://<room_file>)` + `project` · `kind` + stay duration (`days_since_updated` days) + clickable `[chat](conversation://<uuid>)`.
+  1. **Header:** `🚪` + clickable room link `[<ID>](file://<room_file>)` + `project` · `kind` + stay duration (`days_since_updated` days; also mention `conversation_age_days` / `conversation_turns` / `conversation_context_tokens` briefly when present and helpful) + clickable `[chat](conversation://<uuid>)`.
   2. **Teaser (1–2 lines):** distill `title` and `summary` (mention a `rejected` dead end or `decided` point only if it makes the prompt sharper).
   3. **One crisp prompt:**
      - If `open_point` / `open_questions` looks like a choice → frame it as a quick **`A` vs `B`** decision duel.
